@@ -12,6 +12,34 @@ const add = (target: Totals, row: Totals) => {
   for (const key of totalKeys) target[key] += row[key]
 }
 const divide = (a: number, b: number) => b > 0 ? a / b : null
+export function adVatTotals(paidCost: number, setting?: import('./model').AdTaxSetting) {
+  if (!setting) return { beforeVat: paidCost, vat: 0, total: paidCost, vatKnown: false, estimated: false }
+  const rate = setting.rate === undefined ? 11 : setting.rate
+  const normalizedRate = Number.isFinite(rate) ? Math.max(0, rate) / 100 : 0
+  if (setting.costIncludesVat) {
+    const beforeVat = normalizedRate > 0 ? Math.round(paidCost / (1 + normalizedRate)) : paidCost
+    const vat = setting.actualVat !== undefined ? setting.actualVat : paidCost - beforeVat
+    return { beforeVat, vat, total: paidCost, vatKnown: setting.actualVat !== undefined, estimated: setting.actualVat === undefined }
+  }
+  const vat = setting.actualVat !== undefined ? setting.actualVat : Math.round(paidCost * normalizedRate)
+  return { beforeVat: paidCost, vat, total: paidCost + vat, vatKnown: setting.actualVat !== undefined, estimated: setting.actualVat === undefined }
+}
+const reportedAdSpendFallback = (rows: Ad[]) => rows.filter(row => !row.spendMissing).reduce((sum, row) => sum + row.spend, 0)
+export function adBalanceReconciliation(rows: import('./model').AdBalance[]) {
+  const sumKind = (kind: import('./model').AdBalanceKind) => rows.filter(row => row.kind === kind).reduce((sum, row) => sum + (row.kind === 'ad_spend' ? Math.abs(row.amount) : row.amount), 0)
+  const positive = (kind: import('./model').AdBalanceKind) => sumKind(kind)
+  const spend = sumKind('ad_spend')
+  const opening = rows.map(row => row.balanceBefore).find(value => value !== undefined)
+  const closing = [...rows].reverse().map(row => row.balanceAfter).find(value => value !== undefined)
+  const additions = rows.filter(row => row.amount > 0).reduce((sum, row) => sum + row.amount, 0)
+  const difference = opening === undefined || closing === undefined ? undefined : closing - opening - additions + spend
+  return {
+    opening, closing, additions, spend, freeCredit: positive('free_roas'),
+    paidTopUp: positive('topup_manual') + positive('topup_auto'), manualTopUp: positive('topup_manual'),
+    automaticTopUp: positive('topup_auto'), incomeTopUp: positive('topup_income'), bonus: positive('bonus'),
+    refund: positive('refund'), other: positive('other'), difference,
+  }
+}
 export const metrics = (x: Totals) => {
   const contribution = x.revenue - x.fees - x.hpp
   const profit = contribution - x.ads
@@ -517,9 +545,22 @@ export function analyze(store: Store, range: Range = {}, sharedExpenses: Expense
   }
   const totals = zero()
   for (const p of products.values()) add(totals, p)
+  const balanceRows = (store.adBalances ?? []).filter(row => scope(row.date) || (!range.from && !range.to))
+  const balanceReconciliation = adBalanceReconciliation(balanceRows)
+  const balancePaidSpend = balanceReconciliation.spend
+  const paidAdSpend = balancePaidSpend > 0 ? balancePaidSpend : reportedAdSpendFallback(scopedAds)
+  const adTax = adVatTotals(paidAdSpend, store.adTax)
+  if (nativeOrders.length) totals.ads = adTax.total
+  const storeAdSpendComplete = paidAdSpend > 0 && (balancePaidSpend > 0 ||
+    (comparablePeriods && scopedAds.some(ad => !ad.spendMissing)))
   const expenses = [...store.expenses, ...sharedExpenses].filter(r => scope(r.date))
-  const { operating: expense, operatingKnown: expenseKnown, nonOperating, tax } = expenseTotals(expenses)
-  if (!expenseKnown) markIncomplete('Biaya operasional periode ini belum dicatat. Jika tidak ada biaya, catat Rp 0 untuk periode ini.')
+  const { operating: expense, operatingKnown: expenseKnownByRows, nonOperating, tax } = expenseTotals(expenses)
+  const confirmedPeriod = (store.operatingExpenseConfirmedPeriods ?? []).some(period =>
+    (!range.from || period.to >= range.from) && (!range.to || period.from <= range.to) &&
+    (!range.from || period.from <= range.from) && (!range.to || period.to >= range.to))
+  const expenseKnown = expenseKnownByRows || confirmedPeriod
+  const operatingExpenseKnown = expenseKnown
+  if (!operatingExpenseKnown) markIncomplete('Biaya operasional periode ini belum dikonfirmasi. Tambahkan biaya atau konfirmasi Rp0 untuk periode ini.')
   const hasSalesData = activeOrders.size > 0 || totals.revenue !== 0 || totals.fees !== 0
   for (const note of store.shopee?.importNotes ?? []) {
     if (note.includes('Adjustment')) markIncomplete(note)
@@ -536,7 +577,13 @@ export function analyze(store: Store, range: Range = {}, sharedExpenses: Expense
   if (ledger.length && !adjustments.adjustmentKnown) markIncomplete('Belum ada nominal Adjustment yang dapat diverifikasi untuk periode ini.')
   if (adjustments.pendingAdjustment) markIncomplete('Adjustment yang belum dikonfirmasi ditampilkan terpisah dari laba bersih.')
   if (adjustments.possibleOverlap) warnings.add('Adjustment yang terkait nomor pesanan atau pengajuan Penghasilan dikeluarkan dari laba untuk menghindari hitung ganda.')
-  const storeMetrics = metrics(totals)
+  const stage6Profit = nativeOrders.length
+    ? shopeeTotals.payout + (nativeBalance > 0 ? nativeBalance : 0) - totals.hpp - adTax.total
+    : null
+  const storeMetrics = stage6Profit === null ? metrics(totals) : {
+    ...metrics(totals),
+    profit: stage6Profit,
+  }
   const expenseWeights = salesProducts.map(p => Math.max(0, p.revenue))
   const expenseShares = expenseWeights.some(Boolean) ? allocate(expense, expenseWeights) : []
   const expenseAllocation = new Map(salesProducts.map((p, i) => [p.key, expenseShares[i] ?? 0]))
@@ -554,7 +601,7 @@ export function analyze(store: Store, range: Range = {}, sharedExpenses: Expense
     const uncertainCosts = Boolean(p.estimatedUnits || p.estimatedAds || estimatedProductAllocation)
     const estimated = !adScopeComplete || unmappedAds || uncertainCosts || Boolean(allocatedExpense && salesProducts.length > 1) || manualMappings.has(p.key)
     const targetMetrics = evaluateAds({ ...p, expense: allocatedExpense, conversions: performance.conversions,
-      dataIncomplete: dataIncomplete || !expenseKnown, comparablePeriods: adScopeComplete && !unmappedAds,
+      dataIncomplete, comparablePeriods: adScopeComplete && !unmappedAds,
       target: store.targetProfitPerUnit, estimated: uncertainCosts })
     return {
       ...p, ...financial, isProduct, dataIncomplete, costKey: source ? identity(source) : undefined,
@@ -574,7 +621,7 @@ export function analyze(store: Store, range: Range = {}, sharedExpenses: Expense
   const operatingProfit = storeMetrics.profit + adjustments.appliedAdjustment - expense
   const net = operatingProfit - nonOperating - tax
   const roasStatus: ResultStatus = storeMetrics.roas === null || !hasSalesData ? 'unavailable'
-    : !adScopeComplete ? 'estimated' : 'complete'
+    : storeAdSpendComplete ? 'complete' : 'estimated'
   const reportedAdSpend = scopedAds.reduce((sum, row) => sum + row.spend, 0)
   const directGmvKnown = scopedAds.some(row => row.directGmv !== undefined)
   const adDirectGmv = scopedAds.reduce((sum, row) => sum + (row.directGmv ?? 0), 0)
@@ -621,6 +668,8 @@ export function analyze(store: Store, range: Range = {}, sharedExpenses: Expense
   }))
   return {
     ...totals, ...storeMetrics, net, profitability, expenseKnown, platformFees, feeRate: divide(platformFees, totals.revenue),
+    adBalance: balanceReconciliation, adTax: { paidBeforeVat: adTax.beforeVat, vat: adTax.vat, vatKnown: adTax.vatKnown,
+      estimated: adTax.estimated, effectiveCost: adTax.total },
     orderSkuChecks, skuComparison, profitLoss, adSummary, adMappings: [...mappingOptions.values()], roasStatus, netStatus, actualUnits, estimatedUnits, unknownUnits,
     summaryChecks, supportingChecks, feeCategories: Object.fromEntries([...feeBreakdown.keys()].map(name => [name, feeCategory(name)])), feeBreakdown: [...feeBreakdown].map(([name, amount]) => ({ name, amount })),
     reconciliation: { productProfit, unallocatedAds, otherUnallocated, difference },

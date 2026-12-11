@@ -125,3 +125,20 @@ Data lama dibaca dengan struktur IndexedDB yang sama. Pengeluaran tanpa klasifik
 - **Analisis Multi-Toko** menghitung tiap toko terlebih dahulu lalu menjumlahkan hasil. Margin gabungan memakai penjualan bersih sebagai penyebut dan blended ROAS gabungan memakai omzet kotor. ROAS gabungan disembunyikan jika cakupan toko belum sebanding. Bagian biaya bersama dari toko yang sudah tidak tersedia terlihat terpisah dan tidak otomatis dialihkan.
 - **Pusat Kualitas Data** merinci data yang hilang, selisih rekonsiliasi, estimasi unit, retur yang belum dikonfirmasi, dan tindakan perbaikan. Grafik menampilkan omzet, keuntungan penjualan, iklan, margin, dan komposisi beban. Biaya agregat yang melampaui satu titik grafik ditampilkan per periode sumber, tanpa pembagian ke hari atau bulan yang tidak tersedia.
 - Excel dan PDF tersedia untuk laba rugi, biaya operasional, sumber rekonsiliasi, perbandingan periode, serta analisis multi-toko. Ekspor gabungan tersedia dari **Ekspor & backup**. Kolom biaya bersama pada ekspor toko menunjukkan bagian toko tersebut. Ringkasan audit yang bisa dibuka sebagai teks ada di [HASIL_FINAL_TAHAP_4.txt](public/HASIL_FINAL_TAHAP_4.txt).
+
+### Tahap 5 · Antarmuka desktop dan responsif
+
+Navigasi dikelompokkan menurut alur kerja. Sidebar desktop dapat diperkecil, sementara ponsel dan tablet menggunakan panel navigasi. Filter periode tersimpan per toko. Pengaturan menyimpan kerapatan tabel dan basis tanggal bawaan di browser. Analisis Produk dan Analisis Iklan menyimpan pilihan kolom secara terpisah.
+
+Ringkasan menempatkan indikator utama, tren, dan perbandingan di depan. Rincian potongan dan target tersedia dalam panel yang dapat dibuka. Analisis produk membuka metrik tambahan di panel detail tanpa mengganggu pengeditan HPP langsung atau massal. Laporan laba rugi memiliki kelompok komponen yang bisa dibuka beserta subtotal yang tetap terlihat.
+
+Untuk menguji antarmuka dengan data sintetis, jalankan:
+
+```sh
+npm ci
+npx playwright install chromium
+npm run build
+npm run test:ui
+```
+
+Tes browser menjalankan build produksi dalam konteks terisolasi, tanpa memakai IndexedDB pengguna. Tes mencakup navigasi pada 1440, 1920, 768, dan 390 piksel, serta filter, dialog, tabel, grafik, HPP, impor, ekspor, dan penyimpanan setelah muat ulang. Jalankan `npm run lint` dan `npm test` untuk pemeriksaan kode dan regresi perhitungan.

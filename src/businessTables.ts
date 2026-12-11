@@ -35,6 +35,14 @@ export function reconciliationTable(report: Report): BusinessReportTable {
     mismatch: false, note: 'Nominal pembanding belum ditemukan untuk periode ini.',
   })
   const remaining = [
+    {
+      label: 'Top-up penghasilan vs riwayat saldo',
+      source: report.shopee?.autoAds,
+      calculated: report.adBalance.incomeTopUp,
+      difference: report.adBalance.incomeTopUp - (report.shopee?.autoAds ?? 0),
+      mismatch: (report.adBalance.incomeTopUp - (report.shopee?.autoAds ?? 0)) !== 0,
+      note: 'Selisih top-up belum terverifikasi. Tidak dikoreksi otomatis.',
+    },
     { label: 'Adjustment yang dimasukkan ke laba', source: report.adjustmentKnown ? report.adjustment : undefined,
       calculated: report.adjustmentKnown ? report.appliedAdjustment : undefined,
       difference: report.adjustmentKnown ? report.appliedAdjustment - report.adjustment : undefined,

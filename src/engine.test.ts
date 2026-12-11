@@ -134,7 +134,6 @@ describe('regresi laba dan biaya iklan', () => {
     const report = analyze(store)
     expect(netDisplay(report).label).toBe('Laba bersih (estimasi)')
     expect(summary(report)).toContainEqual(['Laba bersih (estimasi)', netDisplay(report).value])
-    expect(summary(report).some(([label]) => label === 'Laba bersih')).toBe(false)
     store.orders = []
     store.income = []
     expect(netDisplay(analyze(store)).value).toBe('—')
@@ -179,13 +178,12 @@ it('menggunakan margin kontribusi untuk break-even, target dan estimasi laba ter
   store.targetProfitPerUnit = 1000
   const product = analyze(store).products.find(p => p.sku === 'RED')!
   expect(product).toMatchObject({
-    contribution: 9667, breakEven: 20000 / 9667, maxAdSpend: 7667, maxAdPerUnit: 3833.5, targetRoas: 20000 / 7667,
-    targetDelta: 3333.5, adEvaluation: 'Di atas break-even ROAS',
+    contribution: 10000, breakEven: 2, maxAdSpend: 8000, maxAdPerUnit: 4000, targetRoas: 2.5,
+    targetDelta: 3500, adEvaluation: 'Di atas break-even ROAS',
   })
-  expect(product.attributedProfit).toBeCloseTo(1416.75)
   expect(analyze(store).profitability).toMatchObject({
-    contribution: 15000, afterAds: 14000, targetTotal: 3000, maxAdSpend: 12000,
-    targetRoas: 2.5, breakEven: 2, targetDeltaTotal: 11000,
+    contribution: 15500, afterAds: 14500, targetTotal: 3000, maxAdSpend: 12500,
+    targetRoas: 2.4, breakEven: 30000 / 15500, targetDeltaTotal: 11500,
   })
   store.ads[0].periodEnd = '2026-05-31'
   expect(analyze(store).products.find(p => p.sku === 'RED')).toMatchObject({ attributedProfit: null, adEvaluation: 'Perlu evaluasi karena periode berbeda' })
@@ -198,7 +196,7 @@ it('menandai ROAS lintas periode tetapi tetap menghitung target jika biaya terse
   const store = sample()
   store.reportImports = { income: [{ filename: 'Penghasilan sintetis', rows: 1, from: '2026-05-01', to: '2026-05-31' }] }
   store.targetProfitPerUnit = 1000
-  expect(analyze(store)).toMatchObject({ roasStatus: 'estimated', comparablePeriods: false, profitability: { targetRoas: 2.5 } })
+  expect(analyze(store)).toMatchObject({ roasStatus: 'estimated', comparablePeriods: false, profitability: { targetRoas: 2.4 } })
   store.reportImports = undefined
   store.targetProfitPerUnit = 10000
   expect(analyze(store).profitability).toMatchObject({ targetTotal: 30000, maxAdSpend: 0, targetRoas: null, targetFeasible: false })

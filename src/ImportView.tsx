@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import { FileSpreadsheet, UploadCloud } from 'lucide-react'
 import { canSaveReport, detect, fields, mapColumns, parseReport, readReport, type Mapping, type ParseResult } from './importer'
+import { useConfirmation } from './ui'
 import { parseShopee } from './shopee'
 import { deleteReport, importReport, restoreAdReport, restoreLegacyAds, type ImportChoice } from './reports'
 import { labels, type Kind, type ReportImport, type ShopeeOptions, type Store } from './model'
@@ -8,6 +9,7 @@ import { labels, type Kind, type ReportImport, type ShopeeOptions, type Store } 
 export function ImportView({ store, onSave, onOptions }: {
   store: Store; onSave: (next: Store) => void; onOptions: (options: ShopeeOptions) => void
 }) {
+  const confirm = useConfirmation()
   const [sheets, setSheets] = useState<Awaited<ReturnType<typeof readReport>>>([])
   const [kind, setKind] = useState<Kind>('orders')
   const [sheet, setSheet] = useState(0)
@@ -25,11 +27,11 @@ export function ImportView({ store, onSave, onOptions }: {
   const source = sheets[sheet]
   const preview = useMemo(() => source ? parseReport(kind, source, header, mapping, format, sign) : null, [kind, source, header, mapping, format, sign])
   const dates = [...new Set(preview?.rows.map(row => row.date))].sort()
-  function commit(current: Store, kind: Kind, result: ParseResult, metadata: ReportImport, choice: ImportChoice, options?: ShopeeOptions) {
+  async function commit(current: Store, kind: Kind, result: ParseResult, metadata: ReportImport, choice: ImportChoice, options?: ShopeeOptions) {
     let imported = importReport(current, kind, result.rows, metadata, options, choice)
     if (imported.blocked === 'ads') {
       const sources = [...(imported.overlapping ?? []), ...(imported.legacyOverlap ? ['data impor lama'] : [])].join(', ')
-      if (confirm(`Periode iklan tumpang tindih dengan ${sources}. Pilih OK untuk memakai laporan baru dan menonaktifkan sumber yang bentrok, atau Batal untuk mempertahankan sumber lama.`)) {
+      if (await confirm({ title: 'Periode iklan tumpang tindih', message: `Laporan baru berbenturan dengan ${sources}. Memakai laporan baru akan menonaktifkan sumber yang bentrok.`, action: 'Pakai laporan baru' })) {
         imported = importReport(current, kind, result.rows, metadata, options, { ...choice, preferIncomingAds: true })
       }
     }
@@ -83,8 +85,8 @@ export function ImportView({ store, onSave, onOptions }: {
           messages.push({ name: file.name, text: `0 baru · 0 duplikat · 0 diperbarui · ${failures} baris gagal dibaca. ${native.result.errors.slice(0, 5).join(' ')}`, period })
           continue
         }
-        if ((choice.id || choice.replace) && !confirm(`Gunakan ${file.name} untuk mengganti ${choice.id ? 'laporan yang dipilih' : `seluruh laporan ${labels[native.kind]}`}?`)) continue
-        const outcome = commit(working, native.kind, native.result, { filename: file.name, rows: native.result.rows.length, ...native.period }, choice, native.options)
+        if ((choice.id || choice.replace) && !await confirm({ title: 'Ganti laporan?', message: `Gunakan ${file.name} untuk mengganti ${choice.id ? 'laporan yang dipilih' : `seluruh laporan ${labels[native.kind]}`}?`, action: 'Ganti laporan', destructive: true })) continue
+        const outcome = await commit(working, native.kind, native.result, { filename: file.name, rows: native.result.rows.length, ...native.period }, choice, native.options)
         working = outcome.next
         messages.push({ name: file.name, text: `${outcome.text} ${native.notes.join(' ')}`, period })
       } catch (e) {
@@ -125,9 +127,10 @@ export function ImportView({ store, onSave, onOptions }: {
     <div className="import-summary">{(Object.keys(labels) as Kind[]).map(k => {
       const files = store.importArchive ? store.importArchive.baseline.history?.[k] ?? [] : store.reportImports?.[k] ?? []
     const batches = store.importArchive?.batches.filter(batch => batch.kind === k) ?? []
-      const days = store[k].flatMap(row => [row.date, 'periodEnd' in row ? row.periodEnd ?? row.date : row.date]).sort()
+      const rows = k === 'balance' ? store.adBalances ?? [] : k === 'orders' ? store.orders : k === 'income' ? store.income : store.ads
+      const days = rows.flatMap(row => [row.date, 'periodEnd' in row ? row.periodEnd ?? row.date : row.date]).sort()
       return <section className="card panel" key={k}>
-        <div className="source"><FileSpreadsheet size={19}/><div><strong>{labels[k]}</strong><small>{store[k].length.toLocaleString('id-ID')} baris tersimpan · {store[k].length ? 'Valid' : 'Belum tersedia'}</small></div></div>
+        <div className="source"><FileSpreadsheet size={19}/><div><strong>{labels[k]}</strong><small>{rows.length.toLocaleString('id-ID')} baris tersimpan · {rows.length ? 'Valid' : 'Belum tersedia'}</small></div></div>
         {files.length ? <ul>{files.map((file, i) => <li key={i}>{file.filename} · {file.rows} baris{file.from && file.to && ` · ${file.from} s.d. ${file.to}`}</li>)}</ul>
           : days.length > 0 && !batches.length && <p className="muted">Impor sebelumnya · ${days[0]} s.d. ${days.at(-1)}. Nama file tidak tercatat.</p>}
         {batches.map(({ info, excluded }) => <div className="report-history" key={info.id}>
@@ -135,26 +138,26 @@ export function ImportView({ store, onSave, onOptions }: {
           {info.importedAt && <p className="muted">Diimpor {new Date(info.importedAt).toLocaleString('id-ID')}</p>}
           {info.counts && <p className="muted">{info.counts.added} baru · {info.counts.duplicates} duplikat · {info.counts.updated} diperbarui · {info.counts.failed} gagal</p>}
           <div className="actions">
-            {excluded && <button disabled={busy} onClick={() => {
-              if (confirm('Pakai kembali laporan ini? Laporan iklan aktif yang tumpang tindih akan dinonaktifkan.')) onSave(restoreAdReport(store, info.id))
+            {excluded && <button disabled={busy} onClick={async () => {
+              if (await confirm({ title: 'Pakai kembali laporan?', message: 'Laporan iklan aktif yang tumpang tindih akan dinonaktifkan.', action: 'Pakai laporan' })) onSave(restoreAdReport(store, info.id))
             }}>Gunakan laporan</button>}
-            <label className="button">Ganti<input type="file" hidden disabled={busy} aria-label={`Ganti ${info.filename}`} accept={k === 'ads' ? '.csv,.xlsx' : '.xlsx'} onChange={e => {
+            <label className="button">Ganti<input type="file" hidden disabled={busy} aria-label={`Ganti ${info.filename}`} accept={k === 'ads' || k === 'balance' ? '.csv,.xlsx' : '.xlsx'} onChange={e => {
               void open(Array.from(e.target.files ?? []), k, { id: info.id }); e.currentTarget.value = ''
             }}/></label>
-            <button className="danger" disabled={busy} onClick={() => { if (confirm(`Hapus ${info.filename} dari toko ini?`)) onSave(deleteReport(store, k, info.id)) }}>Hapus</button>
+            <button className="danger" disabled={busy} onClick={async () => { if (await confirm({ title: 'Hapus laporan?', message: `Hapus ${info.filename} dari toko ini?`, action: 'Hapus laporan', destructive: true })) onSave(deleteReport(store, k, info.id)) }}>Hapus</button>
           </div>
         </div>)}
-        {k === 'ads' && Boolean(store.importArchive?.ignoredLegacyAds?.length) && <button disabled={busy} onClick={() => {
-          if (confirm('Pakai kembali data lama? Berkas iklan aktif yang tumpang tindih akan dinonaktifkan.')) onSave(restoreLegacyAds(store))
+        {k === 'ads' && Boolean(store.importArchive?.ignoredLegacyAds?.length) && <button disabled={busy} onClick={async () => {
+          if (await confirm({ title: 'Pakai kembali data lama?', message: 'Berkas iklan aktif yang tumpang tindih akan dinonaktifkan.', action: 'Pakai data lama' })) onSave(restoreLegacyAds(store))
         }}>Gunakan kembali data iklan lama</button>}
         {files.length > 0 && <p className="muted">Laporan lama tersimpan sebagai satu koleksi tanpa kepemilikan baris per file.</p>}
-        <div className="actions"><label className="button">Ganti seluruh jenis<input type="file" hidden disabled={busy} aria-label={`Ganti laporan ${labels[k]}`} accept={k === 'ads' ? '.csv,.xlsx' : '.xlsx'} onChange={e => { void open(Array.from(e.target.files ?? []), k, { replace: true }); e.currentTarget.value = '' }}/></label>
-          <button disabled={busy || !store[k].length} className="danger" onClick={() => { if (confirm(`Hapus seluruh laporan ${labels[k]} dari toko ini?`)) onSave(deleteReport(store, k)) }}>Hapus</button>
+        <div className="actions"><label className="button">Ganti seluruh jenis<input type="file" hidden disabled={busy} aria-label={`Ganti laporan ${labels[k]}`} accept={k === 'ads' || k === 'balance' ? '.csv,.xlsx' : '.xlsx'} onChange={e => { void open(Array.from(e.target.files ?? []), k, { replace: true }); e.currentTarget.value = '' }}/></label>
+          <button disabled={busy || !rows.length} className="danger" onClick={async () => { if (await confirm({ title: 'Hapus seluruh jenis laporan?', message: `Hapus seluruh laporan ${labels[k]} dari toko ini?`, action: 'Hapus laporan', destructive: true })) onSave(deleteReport(store, k)) }}>Hapus</button>
         </div>
       </section>
     })}</div>
     <label className={`drop card ${dragging ? 'drag' : ''}`} onDragOver={e => { e.preventDefault(); setDragging(true) }} onDragLeave={() => setDragging(false)} onDrop={e => { e.preventDefault(); setDragging(false); void open(Array.from(e.dataTransfer.files)) }}>
-      <input type="file" accept=".xlsx,.csv" multiple hidden disabled={busy} onChange={e => { void open(Array.from(e.target.files ?? [])); e.currentTarget.value = '' }} />
+      <input id="upload-reports" type="file" accept=".xlsx,.csv" multiple hidden disabled={busy} onChange={e => { void open(Array.from(e.target.files ?? [])); e.currentTarget.value = '' }} />
       <UploadCloud size={29} /><strong>{busy ? 'Membaca file…' : 'Tarik file ke sini atau pilih file'}</strong><small>Laporan XLSX dan CSV</small>
     </label>
     {statuses.length > 0 && <section className="card panel" aria-live="polite">
@@ -186,13 +189,16 @@ export function ImportView({ store, onSave, onOptions }: {
       {preview.errors.length > 0 && <div className="notice"><ul>{preview.errors.slice(0, 8).map((message, i) => <li key={i}>{message}</li>)}</ul></div>}
       {preview.rows.length > 0 && <div className="scroll"><table><thead><tr>{columns.map(([key, f]) => <th key={key}>{f.title}</th>)}</tr></thead><tbody>{preview.rows.slice(0, 8).map((row, i) => <tr key={i}>{columns.map(([key]) => <td key={key}>{String((row as Record<string, unknown>)[key] ?? '—')}</td>)}</tr>)}</tbody></table></div>}
       <div className="actions">{!replace.id && <label className="check"><input type="checkbox" checked={Boolean(replace.replace)} onChange={e => setReplace({ replace: e.target.checked })} /> Ganti seluruh laporan jenis ini</label>}
-        <button className="primary" disabled={busy || !canSaveReport(preview)} onClick={() => {
-          if (!canSaveReport(preview)) return
-          if ((replace.replace || replace.id) && !confirm(`Ganti laporan ${labels[kind]} yang dipilih?`)) return
-          const outcome = commit(store, kind, preview, { filename, rows: preview.rows.length, from: dates[0], to: dates.at(-1) }, replace)
-          if (outcome.next !== store) onSave(outcome.next)
-          setStatuses(previous => [...previous, { name: filename, text: outcome.text }])
-          if (outcome.accepted) void advance()
+        <button className="primary" disabled={busy || !canSaveReport(preview)} onClick={async () => {
+          if (busy || !canSaveReport(preview)) return
+          setBusy(true)
+          try {
+            if ((replace.replace || replace.id) && !await confirm({ title: 'Ganti laporan?', message: `Ganti laporan ${labels[kind]} yang dipilih?`, action: 'Ganti laporan', destructive: true })) return
+            const outcome = await commit(store, kind, preview, { filename, rows: preview.rows.length, from: dates[0], to: dates.at(-1) }, replace)
+            if (outcome.next !== store) onSave(outcome.next)
+            setStatuses(previous => [...previous, { name: filename, text: outcome.text }])
+            if (outcome.accepted) await advance()
+          } finally { setBusy(false) }
         }}>Simpan laporan</button><button disabled={busy} onClick={() => void advance()}>Lewati file</button>
       </div>
     </details>}

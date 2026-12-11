@@ -1,5 +1,5 @@
 import { date, normalize, rupiah, str, type ParseResult, type Sheet } from './importer'
-import { isoDate, type Adjustment, type Ad, type Income, type IncomeCheck, type Kind, type Order, type ShopeeOptions, type SupportingCheck } from './model'
+import { isoDate, type Adjustment, type Ad, type AdBalance, type AdBalanceKind, type Income, type IncomeCheck, type Kind, type Order, type ShopeeOptions, type SupportingCheck } from './model'
 
 const column = (header: unknown[], ...aliases: string[]) => {
   const names = aliases.map(normalize)
@@ -160,6 +160,33 @@ function parseOrders(sheet: Sheet, header: number) {
     }
   }, order)
 }
+function parseBalance(sheet: Sheet, header: number) {
+  const titles = sheet.rows[header]
+  const col = (...names: string[]) => column(titles, ...names)
+  const sequence = col('Urutan')
+  const timestamp = col('Waktu', 'Tanggal Transaksi', 'Tanggal', 'Date', 'Time')
+  const description = col('Deskripsi', 'Keterangan', 'Catatan', 'Rincian')
+  const amount = col('Jumlah', 'Nominal', 'Amount', 'Nilai')
+  const parsed = parseRows<AdBalance>(sheet, header, row => {
+    const text = [valueOf(row, description), valueOf(row, col('Catatan'))].filter(Boolean).join(' ')
+    const normalized = normalize(text)
+    let kind: AdBalanceKind = 'other'
+    if (/roas.*protection|protection.*roas|saldo.*gratis|gratis.*saldo|free.*credit|free.*balance/.test(normalized)) kind = 'free_roas'
+    else if (/penghasilan|hasil.*penjualan|dari.*penghasilan/.test(normalized)) kind = 'topup_income'
+    else if (/otomatis|auto.*top|top.*auto/.test(normalized)) kind = 'topup_auto'
+    else if (/isi.*saldo|top.?up|recharge|deposit|pengisian/.test(normalized)) kind = 'topup_manual'
+    else if (/bonus|reward|kredit|gratis|promotion/.test(normalized)) kind = 'bonus'
+    else if (/refund|kembali|pengembalian/.test(normalized)) kind = 'refund'
+    else if (/deduction|pemakaian|penggunaan|iklan|advertising|ad.*cost|biaya/.test(normalized) && xlsxMoney(row[amount])! < 0) kind = 'ad_spend'
+    const net = xlsxMoney(row[amount], true)!
+    return {
+      date: date(row[timestamp]), kind, amount: net, description: valueOf(row, description),
+      entryId: valueOf(row, sequence),
+    }
+  }, sequence)
+  return parsed
+}
+
 const adColumns = {
   views: 'Dilihat', clicks: 'Jumlah Klik', conversions: 'Konversi', directConversions: 'Konversi Langsung',
   sold: 'Produk Terjual', directSold: 'Terjual Langsung', sourceRoas: 'Efektifitas Iklan', sourceDirectRoas: 'Efektivitas Langsung',
@@ -314,6 +341,16 @@ export function parseShopee(sheets: Sheet[], filename: string): NativeResult | u
   }
   const csv = sheets.find(sheet => sheet.format === 'csv')
   if (csv) {
+    const balanceHeader = csv.rows.findIndex((row, i) => i < 50 && ['Urutan', 'Waktu', 'Deskripsi', 'Jumlah'].every(name => column(row, name) >= 0))
+    if (balanceHeader >= 0) {
+      return {
+        kind: 'balance',
+        sheet: csv.name,
+        header: balanceHeader,
+        result: parseBalance(csv, balanceHeader),
+        notes: [],
+      }
+    }
     const header = csv.rows.findIndex((row, i) => i < 50 && ['Nama Iklan', 'Kode Produk', 'Biaya', 'Omzet Penjualan'].every(name => column(row, name) >= 0))
     if (header >= 0 || normalize(csv.rows[0]?.[0]).includes('semualaporaniklancpcshopeeindonesia')) {
       const period = header >= 0 ? adPeriod(csv, header) : undefined

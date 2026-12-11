@@ -3,8 +3,10 @@ export type State = { stores: Store[]; active: string; sharedExpenses?: Expense[
 type StoredState = State & { revision?: number }
 let revision = 0
 const database = () => new Promise<IDBDatabase>((resolve, reject) => {
-  const request = indexedDB.open('LaporanKeuntungan', 1)
-  request.onupgradeneeded = () => request.result.createObjectStore('app')
+  const request = indexedDB.open('LaporanKeuntungan', 2)
+  request.onupgradeneeded = () => {
+    if (!request.result.objectStoreNames.contains('app')) request.result.createObjectStore('app')
+  }
   request.onsuccess = () => resolve(request.result)
   request.onerror = () => reject(request.error)
 })
@@ -16,7 +18,15 @@ export async function load(): Promise<State> {
       request.onsuccess = () => {
         const stored = request.result as StoredState | undefined
         revision = stored?.revision ?? 0
-        resolve(stored ? { stores: stored.stores, active: stored.active, sharedExpenses: stored.sharedExpenses } : { stores: [], active: '' })
+        resolve(stored ? {
+          stores: stored.stores.map(store => ({
+            ...store,
+            adBalances: store.adBalances ?? [],
+            adTax: store.adTax ?? { rate: 11, costIncludesVat: false },
+          })),
+          active: stored.active,
+          sharedExpenses: stored.sharedExpenses,
+        } : { stores: [], active: '' })
       }
       request.onerror = () => reject(request.error)
     })

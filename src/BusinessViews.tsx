@@ -11,7 +11,7 @@ export function BusinessTable({ table, caption }: { table: BusinessReportTable; 
         {row.map((value, j) => {
           const displayed = value === undefined ? '—' : typeof value === 'number'
             ? table.headers[j].includes('(Rp)') || row[1] === 'Rp' ? money(value) : decimal.format(value) : value
-          return j === 0 ? <th scope="row" key={j}>{displayed}</th> : <td key={j}>{displayed}</td>
+          return j === 0 ? <th scope="row" key={j}>{displayed}</th> : <td key={j} className={typeof value === 'number' || (value === undefined && /\((Rp|%|×)\)|^(Pesanan|Unit)/.test(table.headers[j])) ? 'numeric' : undefined}>{displayed}</td>
         })}
       </tr>)}
       {!table.rows.length && <tr><td colSpan={table.headers.length}>Belum ada data untuk ditampilkan.</td></tr>}</tbody>
@@ -19,16 +19,16 @@ export function BusinessTable({ table, caption }: { table: BusinessReportTable; 
   </div>
 }
 
-export function BusinessReportPanel({ table, onExport }: { table: BusinessReportTable; onExport: (format: 'xlsx' | 'pdf') => void }) {
+export function BusinessReportPanel({ table }: { table: BusinessReportTable }) {
   return <section className="card panel">
-    <div className="panel-heading"><h3>{table.name}</h3><ReportExport onExport={onExport}/></div>
+    <div className="panel-heading"><h3>{table.name}</h3></div>
     {table.notes?.map((note, index) => <p className="muted" key={index}>{note}</p>)}
     <BusinessTable table={table}/>
   </section>
 }
 
 export function ReportExport({ onExport }: { onExport: (format: 'xlsx' | 'pdf') => void }) {
-  return <div className="actions"><button onClick={() => onExport('xlsx')}>Ekspor Excel</button><button onClick={() => onExport('pdf')}>Ekspor PDF</button></div>
+  return <div className="actions"><button className="primary" onClick={() => onExport('xlsx')}>Ekspor Excel</button><button onClick={() => onExport('pdf')}>Ekspor PDF</button></div>
 }
 
 export function ComparisonControls({ baseline, onChange, comparison }: {

@@ -5,8 +5,9 @@ export function profitPlanning(input: {
   salesKnown: boolean; unitsKnown: boolean; feesKnown: boolean; hppKnown: boolean; expenseKnown: boolean; adsKnown: boolean
 }) {
   const { revenue, fees, hpp, units, expense, ads, target } = input
-  const contribution = input.salesKnown && input.feesKnown && input.hppKnown ? revenue - fees - hpp - expense : null
+  const contribution = input.salesKnown && input.feesKnown && input.hppKnown ? revenue - fees - hpp : null
   const afterAds = contribution !== null && input.adsKnown ? contribution - ads : null
+  const netProfit = afterAds !== null && input.expenseKnown ? afterAds - expense : null
   const contributionMargin = contribution === null ? null : divide(contribution, revenue)
   const breakEven = contribution !== null && contribution > 0 && revenue > 0 ? revenue / contribution : null
   const perUnit = (value: number | null) => !input.unitsKnown || value === null ? null : divide(value, units)
@@ -15,13 +16,15 @@ export function profitPlanning(input: {
   const maxAdSpend = budget === null ? null : Math.max(0, budget)
   const targetRoas = maxAdSpend !== null && revenue > 0 ? divide(revenue, maxAdSpend) : null
   const targetDeltaTotal = targetTotal !== null && afterAds !== null ? afterAds - targetTotal : null
+  const netMargin = netProfit === null ? null : divide(netProfit, revenue)
   return {
     contribution, afterAds, contributionMargin, breakEven, targetRoas, maxAdSpend, maxAdPerUnit: perUnit(maxAdSpend),
     targetFeasible: budget === null ? null : budget > 0, targetTotal, targetDeltaTotal,
     revenuePerUnit: perUnit(input.salesKnown ? revenue : null), feesPerUnit: perUnit(input.feesKnown ? fees : null),
     expensePerUnit: perUnit(input.expenseKnown ? expense : null), hppPerUnit: perUnit(input.hppKnown ? hpp : null),
     adsPerUnit: perUnit(input.adsKnown ? ads : null), afterAdsPerUnit: perUnit(afterAds),
-    afterAdsMargin: afterAds === null ? null : divide(afterAds, revenue), targetDelta: perUnit(targetDeltaTotal),
+    afterAdsMargin: afterAds === null ? null : divide(afterAds, revenue), netProfit, netMargin, netPerUnit: perUnit(netProfit),
+    targetDelta: perUnit(targetDeltaTotal),
   }
 }
 
@@ -37,7 +40,7 @@ export function evaluateAds(input: {
     ...input, salesKnown: valid, unitsKnown: valid, feesKnown: valid, hppKnown: valid, expenseKnown: valid, adsKnown: valid,
   })
   const { contributionMargin, breakEven, targetDeltaTotal, maxAdSpend } = planning
-  const contribution = revenue - input.fees - input.hpp - input.expense
+  const contribution = revenue - input.fees - input.hpp
   const afterAds = contribution - ads
   const adRoas = input.attributedKnown && !input.attributionIncomplete ? divide(attributed, directAds) : null
   const attributedProfit = adRoas !== null && contributionMargin !== null && input.comparablePeriods

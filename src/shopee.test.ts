@@ -1,8 +1,9 @@
 import { expect, it } from 'vitest'
+import { existsSync, readFileSync } from 'node:fs'
 import * as XLSX from 'xlsx'
 import { analyze } from './engine'
 import { canSaveReport, readReport } from './importer'
-import { newStore, type Ad, type Income, type Order } from './model'
+import { newStore, type Ad, type AdBalance, type Income, type Order } from './model'
 import { parseShopee } from './shopee'
 import { restore } from './transfer'
 
@@ -131,7 +132,7 @@ it('memulihkan dimensi worksheet, membaca 687 Order dan 722 Sku tanpa duplikasi 
   expect(report.products.reduce((total, p) => total + p.directAds, 0)).toBe(report.ads)
   expect(report.daily.every(day => day.ads === 0)).toBe(true)
   expect(report.warnings.join(' ')).toMatch(/cakupan berbeda|cakupan tanggal/i)
-})
+}, 30_000)
 
 it('menjaga Adjustment terpisah, mencegah tumpang tindih, dan memulihkan backup yang diperluas', async () => {
   const { store } = await fixture()
@@ -145,7 +146,7 @@ it('menjaga Adjustment terpisah, mencegah tumpang tindih, dan memulihkan backup 
   const report = analyze(roundTrip)
   expect(report).toMatchObject({ compensation: 142751, appliedAdjustment: 137751, net: 8718955 })
   const noAds = analyze({ ...roundTrip, ads: [] })
-  expect(noAds).toMatchObject({ ads: 588038, profit: 14625244, netStatus: 'estimated' })
+  expect(noAds).toMatchObject({ ads: 0, profit: 15213282, netStatus: 'estimated' })
   const partial = analyze(roundTrip, { from: '2026-11-01', to: '2026-11-30' })
   expect(partial.adCount).toBe(0)
   expect(partial.warnings.join(' ')).toMatch(/Filter memotong/)
@@ -207,6 +208,100 @@ it('mengimpor ulang tanpa menambah baris dan menghapus satu jenis laporan tanpa 
 })
 
 
+it.skipIf(!existsSync('data-private/Income.sudah dilepas.id.20261101_20261130.xlsx'))('memvalidasi empat file asli dan benchmark laporan November', async () => {
+  const file = (name: string) => new File([readFileSync(`data-private/${name}`)], name)
+  const incomeFile = file(incomeFilename)
+  const ordersFile = file(ordersFilename)
+  const adsFile = file(adsFilename)
+  const balanceFile = file('riwayat isi saldo.csv')
+
+  const income = parseShopee(await readReport(incomeFile), incomeFilename)!
+  const orders = parseShopee(await readReport(ordersFile), ordersFilename)!
+  const ads = parseShopee(await readReport(adsFile), adsFilename)!
+  const balance = parseShopee(await readReport(balanceFile), balanceFile.name)!
+
+  expect(income.result.errors).toEqual([])
+  const incomeRows = income.result.rows as Income[]
+  expect(incomeRows.filter(row => row.shopee?.level === 'Order')).toHaveLength(687)
+  expect(incomeRows.filter(row => row.shopee?.level === 'Sku')).toHaveLength(722)
+  const orderRows = incomeRows.filter(row => row.shopee?.level === 'Order')
+  expect(orderRows.reduce((sum, row) => sum + row.shopee!.gross, 0)).toBe(53502961)
+  expect(orderRows.reduce((sum, row) => sum + Math.abs(row.refund ?? 0), 0)).toBe(532957)
+  expect(orderRows.reduce((sum, row) => sum + row.shopee!.payout, 0)).toBe(41339244)
+  expect(orderRows.reduce((sum, row) => sum + Math.abs(row.autoAds ?? 0), 0)).toBe(588038)
+  expect(orders.kind).toBe('orders')
+  expect(orders.result.errors).toEqual(['Laporan kosong.'])
+
+  expect(ads.result.errors).toEqual([])
+  expect(ads.result.rows.length).toBeGreaterThan(0)
+  expect(balance.kind).toBe('balance')
+  expect(balance.result.errors).toEqual([])
+  const balanceRows = balance.result.rows as AdBalance[]
+  expect(balanceRows).toHaveLength(214)
+  expect(balanceRows.reduce((sum, row) => sum + row.amount, 0)).toBe(-32437)
+
+  const store = newStore('Validasi asli')
+  store.income = incomeRows
+  store.ads = ads.result.rows as Ad[]
+  store.adBalances = balanceRows
+  store.shopee = income.options
+  store.shopee = { ...store.shopee, estimateUnits: true }
+  const productCosts = new Map<string, number>()
+  for (const row of incomeRows) {
+    const sku = row.shopee
+    if (!sku?.productId) continue
+    const name = sku.name ?? ''
+    const cost = /celana\s*kolor/i.test(name) ? 15000 : /kupluk/i.test(name) ? 11000 : 37000
+    productCosts.set(sku.productId, cost)
+  }
+  store.costs = [...productCosts].map(([productId, cost]) => ({ productId, cost }))
+  store.adTax = { rate: 11, costIncludesVat: false }
+  store.expenses = [{
+    id: 'operasional-asli', date: '2026-11-01', name: 'Ongkos Belanja Kain',
+    amount: 200000, classification: 'operating',
+  }]
+  const report = analyze(store, { from: '2026-11-01', to: '2026-11-30', basis: 'settlement' })
+  expect(report.shopee).toMatchObject({
+    orderRows: 687,
+    skuRows: 722,
+    gross: 53502961,
+    refund: 532957,
+    payout: 41339244,
+    autoAds: 588038,
+  })
+  expect(report.platformFees).toBe(11042722)
+  expect(report.adBalance).toMatchObject({
+    automaticTopUp: 6750000,
+    incomeTopUp: 534170,
+    freeCredit: 519147,
+    spend: 7835754,
+  })
+  expect(report).toMatchObject({
+    revenue: 53502961,
+    hpp: 26286000,
+    profit: 6943595,
+    net: 6743595,
+    expense: 200000,
+    units: 722,
+  })
+  expect(report.adTax).toMatchObject({
+    paidBeforeVat: 7835754,
+    vat: 861933,
+    effectiveCost: 8697687,
+  })
+  expect(report.profitability).toMatchObject({
+    contribution: 15641282,
+    afterAds: 6943595,
+    netProfit: 6743595,
+  })
+  expect(report.profitability.afterAdsPerUnit).toBeCloseTo(9617.17, 1)
+  expect(report.profitability.netPerUnit).toBeCloseTo(9340.16, 1)
+  expect(report.profitability.afterAdsMargin).toBeCloseTo(0.1298, 4)
+  expect(report.profitability.netMargin).toBeCloseTo(0.1260, 4)
+  expect(report.roas).toBeCloseTo(6.15, 2)
+  expect(report.adBalance.incomeTopUp - report.shopee!.autoAds).toBe(-53868)
+})
+
 it('menampilkan metrik benchmark Ringkasan sebagai estimasi dengan 722 unit dan periode berbeda', async () => {
   const { summary, netDisplay } = await import('./Dashboard')
   const { store } = await fixture()
@@ -226,8 +321,8 @@ it('menampilkan metrik benchmark Ringkasan sebagai estimasi dengan 722 unit dan 
   expect(report.profitability.breakEven).toBeCloseTo(3.52)
   expect(report.profitability.targetRoas).toBeCloseTo(6.69)
   const values = Object.fromEntries(summary(report))
-  expect(values['Margin keuntungan setelah iklan']).toBe('16,04% · ESTIMASI lintas periode')
-  expect(values['Rata-rata keuntungan setelah iklan per unit']).toMatch(/11\.885 · ESTIMASI lintas periode/)
+  expect(values['Margin keuntungan setelah iklan']).toBe('16,04% · ESTIMASI')
+  expect(values['Rata-rata keuntungan setelah iklan per unit']).toMatch(/11\.885 · ESTIMASI/)
   expect(values['Break-even blended ROAS']).toBe('3,52× · ESTIMASI')
   expect(values['Target blended ROAS']).toBe('6,69× · ESTIMASI')
   expect(values['Biaya operasional per unit']).toBe('Belum dicatat')

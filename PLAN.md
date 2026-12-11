@@ -38,3 +38,9 @@ Omzet berasal dari nilai baris produk, dikurangi refund aktual yang dipetakan te
 ### Audit penyelesaian Tahap 4
 
 Perbandingan, konsolidasi, grafik, pusat kualitas, dan ekspor bisnis memakai mesin yang sama dengan Ringkasan. Verifikasi otomatis meliputi periode kosong, ROAS gabungan, satu alokasi per biaya bersama, grafik dengan biaya iklan agregat, dan laba operasional sintetis setelah tambahan biaya Rp2.000.000. Status pengujian dan keterbatasan sumber asli tercatat dalam [laporan audit final](public/HASIL_FINAL_TAHAP_4.txt).
+
+## Tahap 5 · Redesign antarmuka
+
+- Navigasi, status kelengkapan data, filter per toko, dan pengaturan tampilan memakai komponen antarmuka bersama. Preferensi UI memakai penyimpanan lokal tersendiri dari data keuangan IndexedDB.
+- Ringkasan, Analisis Produk dan Iklan, serta Laporan Laba Rugi menata ulang hasil mesin perhitungan yang sudah ada. Pengujian regresi benchmark tetap berada di rangkaian tes keuangan.
+- Skrip `npm run test:ui` memeriksa navigasi, ukuran layar, alur desktop dan ponsel, serta operasi data dengan data sintetis.

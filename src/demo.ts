@@ -5,7 +5,7 @@ const catalog = [
   { name: 'Set Gelas Kaca', productId: '10023', sku: 'GK-SET', variation: 'Amber', variationId: '02', revenue: 109000, cost: 48500 },
   { name: 'Kotak Penyimpanan', productId: '10024', sku: 'KP-M01', variation: 'Medium', variationId: '01', revenue: 69000, cost: 28000 },
 ]
-export const demo: Store = { id: 'demo', name: 'Toko Demo', orders: [], income: [], ads: [], costs: catalog.map(({ name, productId, sku, variation, variationId, cost }) => ({ name, productId, sku, variation, variationId, cost })), expenses: [{ id: 'demo-expense', date: '2026-05-20', name: 'Perlengkapan kemasan', amount: 450000 }] }
+export const demo: Store = { id: 'demo', name: 'Toko Demo', orders: [], income: [], ads: [], adBalances: [], costs: catalog.map(({ name, productId, sku, variation, variationId, cost }) => ({ name, productId, sku, variation, variationId, cost })), expenses: [{ id: 'demo-expense', date: '2026-05-20', name: 'Perlengkapan kemasan', amount: 450000 }] }
 for (let i = 0; i < 61; i++) {
   const month = i < 30 ? '04' : '05'
   const day = i < 30 ? i + 1 : i - 29

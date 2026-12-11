@@ -2,7 +2,7 @@ import { identity, type Ad, type ImportArchive, type ImportCounts, type Kind, ty
 
 type ImportRow = Rows[Kind]
 const emptyCounts = (): ImportCounts => ({ added: 0, duplicates: 0, updated: 0, failed: 0, conflicts: 0 })
-const kinds = ['orders', 'income', 'ads'] as const
+const kinds = ['orders', 'income', 'ads', 'balance'] as const
 
 function canonical(value: unknown): string {
   return JSON.stringify(value, (_, field: unknown) => field && typeof field === 'object' && !Array.isArray(field)
@@ -15,7 +15,11 @@ function content(row: ImportRow) {
 }
 
 function transactionKey(row: ImportRow) {
-  if ('order' in row) {
+  if ('kind' in row && 'amount' in row && 'date' in row) {
+    return row.entryId
+      ? JSON.stringify([row.date, row.entryId])
+      : JSON.stringify([row.date, row.kind, row.amount, row.description ?? '', row.balanceBefore ?? '', row.balanceAfter ?? ''])
+  } else if ('order' in row) {
     if ('fees' in row) {
       const native = row.shopee
       if (native) return JSON.stringify([row.order, row.date, native.level, native.application,
@@ -68,7 +72,8 @@ function mergeRows(previous: ImportRow[], incoming: ImportRow[]) {
       const candidate = rows[0]
       const canUpdate = 'fees' in candidate ? Boolean(candidate.shopee || candidate.entryId)
         : 'order' in candidate ? Boolean(candidate.lineId || candidate.sku || candidate.variationId)
-          : Boolean(candidate.entryId || candidate.name || candidate.productId || candidate.sku)
+          : 'kind' in candidate ? Boolean(candidate.entryId)
+            : Boolean(candidate.entryId || candidate.name || candidate.productId || candidate.sku)
       if (existing.length === 1 && rows.length === 1 && canUpdate) {
         groups.set(id, rows)
         counts.updated++
@@ -84,7 +89,7 @@ function mergeRows(previous: ImportRow[], incoming: ImportRow[]) {
 }
 
 function openArchive(store: Store): ImportArchive {
-  return store.importArchive ?? { baseline: { rows: { orders: store.orders, income: store.income, ads: store.ads }, history: store.reportImports, options: store.shopee }, batches: [] }
+  return store.importArchive ?? { baseline: { rows: { orders: store.orders, income: store.income, ads: store.ads, balance: store.adBalances ?? [] }, history: store.reportImports, options: store.shopee }, batches: [] }
 }
 
 const windowKey = (row: Ad) => `${row.date}/${row.periodEnd ?? row.date}`
@@ -120,7 +125,8 @@ function rebuild(store: Store, archive: ImportArchive): Store {
     kind, [...(archive.baseline.history?.[kind] ?? []), ...forKind(kind).map(batch => batch.info)],
   ]))
   return {
-    ...store, importArchive: archive, reportImports, orders, income: resolveRows(archive, 'income') as Rows['income'][], ads: resolveRows(archive, 'ads') as Ad[],
+    ...store, importArchive: archive, reportImports, orders, income: resolveRows(archive, 'income') as Rows['income'][],
+    ads: resolveRows(archive, 'ads') as Ad[], adBalances: resolveRows(archive, 'balance') as Rows['balance'][],
     shopee: {
       ...store.shopee,
       adjustments: uniqueBy(options.flatMap(option => option?.adjustments ?? []), row =>

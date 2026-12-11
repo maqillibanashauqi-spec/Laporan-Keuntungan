@@ -1,9 +1,14 @@
 import Papa from 'papaparse'
-import { isoDate, hasIdentity, money, expenseClasses, expenseCategories, labels, type Cost, type Expense, type ImportArchive, type Kind, type Store } from './model'
+import { isoDate, hasIdentity, money, expenseClasses, expenseCategories, labels, type AdBalance, type Cost, type Expense, type ImportArchive, type Kind, type Store } from './model'
 import type { BusinessReportTable } from './businessTables'
 import type { State } from './storage'
 import type { analyze } from './engine'
 type Report = ReturnType<typeof analyze>
+
+const spreadsheetValue = (value: unknown): unknown =>
+  typeof value === 'string' && /^[=+\-@\t\r]/.test(value.trimStart()) ? `'${value}` : value
+const spreadsheetRow = (row: Record<string, unknown>) =>
+  Object.fromEntries(Object.entries(row).map(([key, value]) => [key, spreadsheetValue(value)]))
 
 export function download(name: string, content: string, type: string) {
   const address = URL.createObjectURL(new Blob([content], { type }))
@@ -17,10 +22,16 @@ export function exportCosts(costs: Cost[]) {
   download('hpp.csv', Papa.unparse(costs, { columns: ['productId', 'sku', 'variationId', 'name', 'variation', 'cost'], escapeFormulae: true }), 'text/csv;charset=utf-8')
 }
 export async function importCosts(file: File) {
+  if (file.size > 10 * 1024 * 1024) throw new Error('Ukuran template CSV HPP melebihi batas 10 MB.')
   const csv = Papa.parse<Record<string, string>>(await file.text(), { header: true, skipEmptyLines: 'greedy' })
   if (csv.errors.some(e => e.type !== 'Delimiter') || !csv.meta.fields?.includes('cost')) throw new Error('Gunakan template CSV HPP yang diekspor dari aplikasi.')
   return csv.data.map((r, i): Cost => {
-    const product = { productId: r.productId?.trim(), sku: r.sku?.trim(), variationId: r.variationId?.trim(), name: r.name?.trim(), variation: r.variation?.trim() }
+    const clean = (value?: string) => {
+      const text = value?.trim().replace(/^['"](?=[=+\-@])/, '')
+      if (text && /^[=+\-@]/.test(text)) throw new Error(`Identitas atau nama pada baris ${i + 2} berpotensi sebagai formula.`)
+      return text
+    }
+    const product = { productId: clean(r.productId), sku: clean(r.sku), variationId: clean(r.variationId), name: clean(r.name), variation: clean(r.variation) }
     const value = r.cost?.trim()
     if (!hasIdentity(product) || !value || !/^\d+$/.test(value) || !Number.isSafeInteger(Number(value))) throw new Error(`HPP tidak valid pada baris ${i + 2}.`)
     return { ...product, cost: Number(value) }
@@ -88,7 +99,7 @@ function restoreExpenses(value: unknown, shared = false): Expense[] {
 function restoreReportImports(value: unknown) {
   if (value === undefined) return undefined
   if (!record(value)) throw new Error('Riwayat impor dalam backup tidak valid.')
-  return Object.fromEntries(['orders', 'income', 'ads'].filter(key => value[key] !== undefined).map(key => [
+  return Object.fromEntries(['orders', 'income', 'ads', 'balance'].filter(key => value[key] !== undefined).map(key => [
     key, collection(value[key], validImport, importFields),
   ]))
 }
@@ -97,7 +108,11 @@ function restoreRows(s: Record<string, unknown>) {
       orders: collection(s.orders, r => text(r.order) && day(r.date) && integer(r.revenue) && optionalUnits(r.quantity) && optionalUnits(r.returned) && optionalUnits(r.restocked) && !(nonnegative(r.restocked) && r.restocked > (nonnegative(r.returned) ? r.returned : 0)) && !(nonnegative(r.quantity) && nonnegative(r.returned) && r.returned > r.quantity) && optionalText(r.status) && optionalText(r.lineId) && optionalText(r.parentSku) && optionalText(r.returnStatus) && (r.completedAt === undefined || day(r.completedAt)) && optionalInt(r.originalPrice) && optionalInt(r.salePrice) && productFields(r), [...productKeys, 'order', 'date', 'revenue', 'quantity', 'returned', 'restocked', 'status', 'lineId', 'parentSku', 'returnStatus', 'completedAt', 'originalPrice', 'salePrice']),
       income: collection(s.income, r => text(r.order) && day(r.date) && integer(r.fees) && optionalInt(r.refund) && optionalInt(r.autoAds) && optionalText(r.entryId), ['order', 'date', 'fees', 'refund', 'autoAds', 'entryId', 'shopee']).map(row => ({ ...row, shopee: restoreIncomeDetails(row.shopee) })),
       ads: collection(s.ads, r => day(r.date) && finite(r.spend) && optionalNumber(r.attributed) && optionalText(r.entryId) && (r.periodEnd === undefined || day(r.periodEnd) && r.periodEnd >= r.date) && optionalNumber(r.directGmv) && optionalBoolean(r.spendMissing) && optionalText(r.adStatus) && optionalText(r.adType) && (r.adMetrics === undefined || numericRecord(r.adMetrics)) && productFields(r), [...productKeys, 'date', 'spend', 'attributed', 'entryId', 'periodEnd', 'directGmv', 'spendMissing', 'adStatus', 'adType', 'adMetrics']),
-  } as Pick<Store, Kind>
+      balance: collection(s.balance ?? [], r => day(r.date) && integer(r.amount) && typeof r.kind === 'string' &&
+        ['topup_manual','topup_auto','topup_income','free_roas','bonus','ad_spend','refund','other'].includes(r.kind) &&
+        optionalText(r.description) && optionalInt(r.balanceBefore) && optionalInt(r.balanceAfter) && optionalText(r.entryId) &&
+        (r.periodEnd === undefined || day(r.periodEnd)), ['date','kind','amount','description','balanceBefore','balanceAfter','entryId','periodEnd']),
+  } as { orders: Store['orders']; income: Store['income']; ads: Store['ads']; balance: AdBalance[] }
 }
 function restoreArchive(value: unknown): ImportArchive | undefined {
   if (value === undefined) return undefined
@@ -122,12 +137,23 @@ export function restore(value: unknown): State {
   const active = value.state.active
   const stores = value.state.stores.map((s: unknown) => {
     if (!record(s) || !text(s.id) || !text(s.name) || !optionalUnits(s.targetProfitPerUnit) || (s.adMappings !== undefined && (!record(s.adMappings) || !Object.values(s.adMappings).every(text)))) throw new Error('Identitas toko dalam backup tidak valid.')
+    const adTax = s.adTax === undefined ? undefined : s.adTax
+    if (adTax !== undefined && (!record(adTax) || !optionalNumber(adTax.rate) || typeof adTax.costIncludesVat !== 'boolean' ||
+      (adTax.actualVat !== undefined && !integer(adTax.actualVat)))) throw new Error('Pengaturan PPN iklan dalam backup tidak valid.')
+    const confirmed = s.operatingExpenseConfirmedPeriods
+    if (confirmed !== undefined && (!Array.isArray(confirmed) || !confirmed.every(period =>
+      record(period) && typeof period.from === 'string' && typeof period.to === 'string' &&
+      isoDate(period.from) && isoDate(period.to) && period.from <= period.to))) throw new Error('Konfirmasi biaya operasional dalam backup tidak valid.')
+    const restoredRows = restoreRows(s)
     return {
-      id: s.id, name: s.name, targetProfitPerUnit: s.targetProfitPerUnit, adMappings: s.adMappings, reportImports: restoreReportImports(s.reportImports), shopee: restoreShopeeOptions(s.shopee),
-      ...restoreRows(s), importArchive: restoreArchive(s.importArchive),
+      id: s.id, name: s.name, targetProfitPerUnit: s.targetProfitPerUnit, adMappings: s.adMappings,
+      operatingExpenseConfirmedPeriods: confirmed,
+      adTax: adTax === undefined ? undefined : { rate: adTax.rate, costIncludesVat: adTax.costIncludesVat, actualVat: adTax.actualVat },
+      adBalances: restoredRows.balance, reportImports: restoreReportImports(s.reportImports), shopee: restoreShopeeOptions(s.shopee),
+      ...restoredRows, importArchive: restoreArchive(s.importArchive),
       costs: collection(s.costs, r => productFields(r) && [r.productId, r.sku, r.variationId].some(text) && nonnegative(r.cost), [...productKeys, 'cost']),
       expenses: restoreExpenses(s.expenses),
-    } as Store
+    } as unknown as Store
   })
   if (new Set(stores.map(s => s.id)).size !== stores.length) throw new Error('ID toko duplikat dalam backup.')
   const sharedExpenses = value.state.sharedExpenses === undefined ? undefined : restoreExpenses(value.state.sharedExpenses, true)
@@ -136,8 +162,8 @@ export function restore(value: unknown): State {
 export async function excel(report: Report, summary: [string, string][], context: string, reports: BusinessReportTable[] = []) {
   const XLSX = await import('xlsx')
   const book = XLSX.utils.book_new()
-  XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([[context], ...summary, ...report.warnings.map(w => ['Catatan', w])]), 'Ringkasan')
-  XLSX.utils.book_append_sheet(book, XLSX.utils.json_to_sheet(report.products.map(p => ({
+  XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([[spreadsheetValue(context)], ...summary.map(row => row.map(spreadsheetValue)), ...report.warnings.map(w => ['Catatan', spreadsheetValue(w)])]), 'Ringkasan')
+  XLSX.utils.book_append_sheet(book, XLSX.utils.json_to_sheet(report.products.map(p => spreadsheetRow({
     Produk: p.name, 'Product ID': p.productId, SKU: p.sku, Variasi: p.variation, 'Variation ID': p.variationId, Unit: p.units, 'Unit aktual': p.actualUnits, 'Unit estimasi': p.estimatedUnits, 'Unit dipesan tercatat': p.orderedUnits, 'Unit retur tercatat': p.returnedUnits, 'Unit membebani HPP': p.hppUnits,
     Omzet: p.revenue, Refund: p.refund, Potongan: p.platformFees, 'Persentase potongan': p.feeRate, Iklan: p.ads,
     'Alokasi produk': p.isProduct ? 'Produk teridentifikasi' : 'Belum teralokasi', 'Iklan langsung': p.directAds, 'Iklan estimasi': p.estimatedAds,
@@ -150,7 +176,7 @@ export async function excel(report: Report, summary: [string, string][], context
     'Status target': p.targetStatus, 'Status angka keuntungan': p.afterAdsPerUnit === null ? 'DATA BELUM LENGKAP'
       : p.estimated || report.netStatus !== 'complete' ? 'ESTIMASI' : 'AKTUAL',
   }))), 'Produk')
-  XLSX.utils.book_append_sheet(book, XLSX.utils.json_to_sheet(report.products.filter(p => p.performance.spend !== undefined || p.ads !== 0).map(p => ({
+  XLSX.utils.book_append_sheet(book, XLSX.utils.json_to_sheet(report.products.filter(p => p.performance.spend !== undefined || p.ads !== 0).map(p => spreadsheetRow({
     Produk: p.name, 'Product ID': p.productId, SKU: p.sku, Variasi: p.variation,
     Impresi: p.performance.views, Klik: p.performance.clicks, CTR: p.performance.ctr, CPC: p.performance.cpc,
     Konversi: p.performance.conversions, 'Rasio konversi': p.performance.conversionRate, 'Biaya per konversi': p.performance.costPerConversion,
@@ -160,9 +186,9 @@ export async function excel(report: Report, summary: [string, string][], context
     'Batas biaya iklan': p.maxAdSpend, 'Estimasi laba teratribusi': p.attributedProfit,
     Evaluasi: p.adEvaluation, Rekomendasi: p.recommendation,
   }))), 'Iklan')
-  XLSX.utils.book_append_sheet(book, XLSX.utils.json_to_sheet(report.daily.map(r => ({ Tanggal: r.date, Omzet: r.revenue, Potongan: r.fees, Iklan: r.ads, HPP: r.hpp, Keuntungan: r.profit }))), 'Harian')
-  XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['Belum cocok'], ...report.unmatched.map(x => [x])]), 'Rekonsiliasi')
-  if (report.feeBreakdown.length) XLSX.utils.book_append_sheet(book, XLSX.utils.json_to_sheet(report.feeBreakdown.map(row => ({ Kategori: report.feeCategories[row.name], Komponen: row.name, 'Nilai bertanda': row.amount }))), 'Rincian Shopee')
+  XLSX.utils.book_append_sheet(book, XLSX.utils.json_to_sheet(report.daily.map(r => spreadsheetRow({ Tanggal: r.date, Omzet: r.revenue, Potongan: r.fees, Iklan: r.ads, HPP: r.hpp, Keuntungan: r.profit }))), 'Harian')
+  XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['Belum cocok'], ...report.unmatched.map(x => [spreadsheetValue(x)])]), 'Rekonsiliasi')
+  if (report.feeBreakdown.length) XLSX.utils.book_append_sheet(book, XLSX.utils.json_to_sheet(report.feeBreakdown.map(row => spreadsheetRow({ Kategori: report.feeCategories[row.name], Komponen: row.name, 'Nilai bertanda': row.amount }))), 'Rincian Shopee')
   appendBusinessSheets(XLSX, book, reports, context)
   XLSX.writeFile(book, 'LaporanKeuntungan.xlsx')
 }
@@ -178,7 +204,7 @@ export async function pdf(report: Report, summary: [string, string][], context: 
 
 function appendBusinessSheets(XLSX: typeof import('xlsx'), book: import('xlsx').WorkBook, tables: BusinessReportTable[], context: string) {
   for (const table of tables) {
-    const rows = [[context], ...(table.notes ?? []).map(note => [note]), table.headers, ...table.rows]
+    const rows = [[spreadsheetValue(context)], ...(table.notes ?? []).map(note => [spreadsheetValue(note)]), table.headers.map(spreadsheetValue), ...table.rows.map(row => row.map(spreadsheetValue))]
     XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(rows), table.name)
   }
 }

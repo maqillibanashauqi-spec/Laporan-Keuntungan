@@ -1,6 +1,6 @@
 import Papa from 'papaparse'
 import * as XLSX from 'xlsx'
-import { isoDate, type Kind, type Rows } from './model'
+import { isoDate, type AdBalanceKind, type Kind, type Rows } from './model'
 
 type Field = { title: string; aliases: string[]; required?: boolean }
 const field = (title: string, aliases: string[], required = false): Field => ({ title, aliases: [title, ...aliases], required })
@@ -30,25 +30,45 @@ export const fields: Record<Kind, Record<string, Field>> = {
     spend: field('Biaya Iklan', ['Ad Spend', 'Expense', 'Pengeluaran'], true),
     attributed: field('Pendapatan Teratribusi', ['Attributed Revenue', 'GMV Iklan']), entryId: field('ID Baris Iklan', ['Ad Entry ID']),
   },
+  balance: {
+    date: field('Tanggal Transaksi', ['Waktu Transaksi', 'Tanggal', 'Waktu', 'Date', 'Time'], true),
+    kind: field('Jenis Transaksi', ['Jenis', 'Tipe', 'Type', 'Kategori']),
+    amount: field('Nominal', ['Jumlah', 'Amount', 'Nilai']),
+    credit: field('Saldo Masuk', ['Kredit', 'Credit', 'Penambahan', 'Top up']),
+    debit: field('Saldo Keluar', ['Debit', 'Penggunaan', 'Pemakaian', 'Pengeluaran']),
+    balanceBefore: field('Saldo Sebelum', ['Saldo Awal', 'Opening Balance', 'Saldo Sebelumnya']),
+    balanceAfter: field('Saldo Sesudah', ['Saldo Akhir', 'Closing Balance', 'Saldo Setelah']),
+    description: field('Deskripsi', ['Keterangan', 'Catatan', 'Rincian']),
+    entryId: field('ID Transaksi', ['Transaction ID', 'Referensi', 'Reference ID']),
+  },
 }
 export type Sheet = { name: string; rows: unknown[][]; format?: 'csv' | 'xlsx' }
 export type ParseResult<K extends Kind = Kind> = { rows: Rows[K][]; errors: string[] }
 export const canSaveReport = (result: ParseResult) => result.rows.length > 0 && result.errors.length === 0
 export type Mapping = Record<string, number>
+export const MAX_IMPORT_BYTES = 50 * 1024 * 1024
+export const MAX_IMPORT_ROWS = 100_000
 export const normalize = (value: unknown) => String(value ?? '').toLowerCase().trim().replace(/[^\p{L}\p{N}]+/gu, '')
 export const str = (value: unknown) => String(value ?? '').trim()
 export async function readReport(file: File): Promise<Sheet[]> {
+  if (!Number.isSafeInteger(file.size) || file.size <= 0) throw new Error('File kosong atau ukuran tidak valid.')
+  if (file.size > MAX_IMPORT_BYTES) throw new Error(`Ukuran file melebihi batas ${MAX_IMPORT_BYTES / 1024 / 1024} MB.`)
   if (/\.csv$/i.test(file.name)) {
     const content = (await file.text()).replace(/^\uFEFF/, '')
     const delimiter = /semua laporan iklan cpc|data\+keseluruhan\+iklan\+shopee/i.test(content.split('\n', 1)[0] + file.name) ? ',' : undefined
     const parsed = Papa.parse<unknown[]>(content, { skipEmptyLines: false, delimiter })
     if (parsed.errors.some(error => error.type !== 'Delimiter')) throw new Error('CSV tidak dapat dibaca. Periksa delimiter dan kutipan.')
+    if (parsed.data.length > MAX_IMPORT_ROWS) throw new Error(`CSV melebihi batas ${MAX_IMPORT_ROWS.toLocaleString('id-ID')} baris.`)
     return [{ name: 'CSV', rows: parsed.data, format: 'csv' }]
   }
   if (!/\.xlsx$/i.test(file.name)) throw new Error('Gunakan file XLSX atau CSV.')
   const book = XLSX.read(await file.arrayBuffer(), { cellDates: true, nodim: true })
   if (!book.SheetNames.length) throw new Error('Workbook tidak berisi worksheet.')
-  return book.SheetNames.map(name => ({ name, format: 'xlsx', rows: XLSX.utils.sheet_to_json(book.Sheets[name], { header: 1, defval: '', blankrows: true }) }))
+  return book.SheetNames.map(name => {
+    const rows = XLSX.utils.sheet_to_json(book.Sheets[name], { header: 1, defval: '', blankrows: true }) as unknown[][]
+    if (rows.length > MAX_IMPORT_ROWS) throw new Error(`Worksheet ${name} melebihi batas ${MAX_IMPORT_ROWS.toLocaleString('id-ID')} baris.`)
+    return { name, format: 'xlsx', rows }
+  })
 }
 export function mapColumns(kind: Kind, header: unknown[] = []): Mapping {
   return Object.fromEntries(Object.entries(fields[kind]).map(([key, definition]) => {
@@ -59,7 +79,7 @@ export function mapColumns(kind: Kind, header: unknown[] = []): Mapping {
 export function detect(sheets: Sheet[]) {
   let best = { sheet: 0, header: 0, kind: (sheets[0]?.format === 'csv' ? 'ads' : 'orders') as Kind, score: 0 }
   sheets.forEach((sheet, index) => sheet.rows.slice(0, 50).forEach((row, header) => {
-    const kinds: Kind[] = sheet.format === 'csv' ? ['ads'] : ['orders', 'income', 'ads']
+    const kinds: Kind[] = sheet.format === 'csv' ? ['balance', 'ads'] : ['orders', 'income', 'ads']
     for (const kind of kinds) {
       const mapping = mapColumns(kind, row)
       const required = Object.entries(fields[kind]).filter(([, f]) => f.required)
@@ -98,8 +118,14 @@ export function rupiah(value: unknown, format: 'id' | 'intl' = 'id') {
   return amount
 }
 export function parseReport<K extends Kind>(kind: K, sheet: Sheet, header: number, mapping: Mapping, format: 'id' | 'intl', sign: 1 | -1): ParseResult<K> {
-  if (sheet.format === 'csv' && kind !== 'ads') return { rows: [], errors: ['File CSV digunakan untuk laporan Iklan. Gunakan XLSX untuk Pesanan atau Penghasilan.'] }
+  if (sheet.format === 'csv' && kind !== 'ads' && kind !== 'balance') return { rows: [], errors: ['File CSV digunakan untuk laporan Iklan atau Riwayat Saldo Iklan. Gunakan XLSX untuk Pesanan atau Penghasilan.'] }
   const entries = Object.entries(fields[kind])
+  if (kind === 'balance') {
+    const mapped = mapping
+    if (!(mapped.date >= 0) || !(mapped.amount >= 0 || mapped.credit >= 0 || mapped.debit >= 0)) {
+      return { rows: [] as Rows[K][], errors: ['Format Riwayat Saldo Iklan belum dikenali. Petakan tanggal dan nominal atau kolom debit/kredit.'] }
+    }
+  }
   const missing = entries.filter(([key, value]) => value.required && !(mapping[key] >= 0))
   const mapped = entries.map(([key]) => mapping[key]).filter(index => index >= 0)
   if (missing.length) return { rows: [] as Rows[K][], errors: [`Format belum dikenali. Petakan ${missing.map(([, f]) => f.title).join(', ')}.`] }
@@ -124,7 +150,7 @@ export function parseReport<K extends Kind>(kind: K, sheet: Sheet, header: numbe
     try {
       const day = date(value('date'))
       const orderNumber = optional('order')
-      if (kind !== 'ads' && !orderNumber) throw new Error('nomor pesanan kosong')
+      if (kind !== 'ads' && kind !== 'balance' && !orderNumber) throw new Error('nomor pesanan kosong')
       const item = Object.fromEntries(Object.keys(product).map(key => [key, optional(key)]))
       if (kind === 'orders') {
         const units = quantity('quantity')
@@ -138,6 +164,27 @@ export function parseReport<K extends Kind>(kind: K, sheet: Sheet, header: numbe
         const autoAds = amount('autoAds')
         const signed = (n: number | undefined) => n === undefined ? undefined : n * sign
         results.push({ order: orderNumber!, date: day, fees: amount('fees', true)! * sign, refund: signed(refund), autoAds: signed(autoAds), entryId: optional('entryId') } as Rows[K])
+      } else if (kind === 'balance') {
+        const credit = amount('credit')
+        const debit = amount('debit')
+        const typeText = `${optional('kind') ?? ''} ${optional('description') ?? ''}`
+        const normalizeText = normalize(typeText)
+        let balanceKind: AdBalanceKind = 'other'
+        if (/roas.*protection|protection.*roas|saldo.*gratis|gratis.*saldo|free.*credit|free.*balance/.test(normalizeText)) balanceKind = 'free_roas'
+        else if (/kembal|refund|pengembalian/.test(normalizeText)) balanceKind = 'refund'
+        else if (/penghasilan|hasil.*penjualan|dari.*penghasilan/.test(normalizeText)) balanceKind = 'topup_income'
+        else if (/otomatis|auto.*top|top.*auto/.test(normalizeText)) balanceKind = 'topup_auto'
+        else if (/bonus|reward|kredit|gratis|promotion/.test(normalizeText)) balanceKind = 'bonus'
+        else if (/top.?up|isi.*saldo|recharge|deposit|pengisian/.test(normalizeText)) balanceKind = 'topup_manual'
+        else if (/pakai|pemakaian|penggunaan|iklan|spend|ad.*cost|biaya/.test(normalizeText)) balanceKind = 'ad_spend'
+        const net = amount('amount')
+        let value = net
+        if (value === undefined) value = (credit ?? 0) - (debit ?? 0)
+        else if (/keluar|debit|pemakaian|penggunaan|pakai/.test(normalizeText) && value > 0) value = -value
+        results.push({
+          date: day, kind: balanceKind, amount: value!, description: optional('description'),
+          balanceBefore: amount('balanceBefore'), balanceAfter: amount('balanceAfter'), entryId: optional('entryId'),
+        } as Rows[K])
       } else {
         results.push({ ...item, date: day, spend: amount('spend', true)!, attributed: amount('attributed'), entryId: optional('entryId') } as Rows[K])
       }

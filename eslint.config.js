@@ -6,4 +6,4 @@ import hooks from 'eslint-plugin-react-hooks'
 export default tseslint.config({ ignores: ['dist', 'coverage'] }, js.configs.recommended, ...tseslint.configs.recommended, {
   files: ['**/*.{ts,tsx}'], languageOptions: { globals: globals.browser }, plugins: { 'react-hooks': hooks },
   rules: hooks.configs.recommended.rules,
-})
+}, { files: ['scripts/*.mjs'], languageOptions: { globals: { ...globals.node, ...globals.browser } } })

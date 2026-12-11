@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { BusinessTable } from './BusinessViews'
 import { profitLossTable, reconciliationTable } from './businessTables'
+import { useConfirmation } from './ui'
 import { Notices } from './Dashboard'
 import { nextRecurringExpense } from './expenses'
 import type { analyze } from './engine'
@@ -11,11 +12,13 @@ type ExpenseRecord = { expense: Expense; owner: string }
 const shared = 'shared'
 const classificationHint = 'Biaya yang sudah masuk HPP, persediaan, dan pembelian aset tidak mengurangi laba rugi saat pencatatan. Pembelian aset tidak otomatis menjadi penyusutan.'
 
-export function ExpensesView({ store, stores, sharedRows, onSave, onDelete }: {
+export function ExpensesView({ store, stores, sharedRows, onSave, onDelete, onConfirmZero }: {
   store: Store; stores: Store[]; sharedRows: Expense[]
   onSave: (row: ExpenseRecord, previous?: ExpenseRecord) => void
   onDelete: (row: ExpenseRecord) => void
+  onConfirmZero?: (from: string, to: string) => void
 }) {
+  const confirm = useConfirmation()
   const [editing, setEditing] = useState<ExpenseRecord>()
   const [scope, setScope] = useState(store.id)
   const [classification, setClassification] = useState<Expense['classification']>('operating')
@@ -65,6 +68,15 @@ export function ExpensesView({ store, stores, sharedRows, onSave, onDelete }: {
   }
   const edit = editing?.expense
   return <>
+    {onConfirmZero && <section className="card panel">
+      <h3>Konfirmasi biaya operasional Rp0</h3>
+      <p className="muted">Gunakan konfirmasi ini hanya jika tidak ada biaya operasional tambahan untuk periode tertentu. Tidak ada transaksi pengeluaran palsu yang dibuat.</p>
+      <div className="actions">
+        <label>Dari periode<input aria-label="Konfirmasi biaya nol dari" type="date" value={from} onChange={e => setFrom(e.target.value)}/></label>
+        <label>Sampai periode<input aria-label="Konfirmasi biaya nol sampai" type="date" value={to} onChange={e => setTo(e.target.value)}/></label>
+        <button className="primary" disabled={!from || !to || from > to} onClick={() => onConfirmZero(from, to)}>Konfirmasi Rp0 untuk periode</button>
+      </div>
+    </section>}
     <section className="card panel">
       <h3>{edit ? 'Edit pengeluaran' : 'Catat pengeluaran'}</h3>
       <p className="muted" title={classificationHint}>{classificationHint} Biaya bersama dibagi rata dalam Rupiah bulat ke toko yang dipilih.</p>
@@ -96,20 +108,20 @@ export function ExpensesView({ store, stores, sharedRows, onSave, onDelete }: {
         <label>Sampai <input aria-label="Akhir pengeluaran" type="date" value={to} onChange={e => setTo(e.target.value)}/></label>
         <label>Bulan biaya rutin <input type="month" value={month} onChange={e => setMonth(e.target.value)}/></label>
       </div>
-      <div className="scroll"><table><thead><tr><th>Tanggal</th><th>Pengeluaran</th><th>Kategori</th><th>Klasifikasi</th><th>Toko</th><th>Nominal</th><th>Pembayaran</th><th>Aksi</th></tr></thead><tbody>
+      <div className="scroll"><table><thead><tr><th>Tanggal</th><th>Pengeluaran</th><th>Kategori</th><th>Klasifikasi</th><th>Toko</th><th className="numeric">Nominal</th><th>Pembayaran</th><th>Aksi</th></tr></thead><tbody>
         {rows.map(record => {
           const { expense, owner } = record
           const eligible = expense.recurring && month > expense.date.slice(0, 7) &&
             !allRows.some(row => row.recurrenceId === expense.id && row.recurrenceMonth === month)
           return <tr key={expense.id}><td>{expense.date}</td><td><strong>{expense.name}</strong>{expense.note && <div className="muted" title={expense.note}>{expense.note.slice(0, 45)}</div>}</td>
             <td>{expense.category ?? 'Biaya lainnya'}</td><td>{expense.tax ? 'Pajak usaha' : expenseClasses[expense.classification ?? 'operating']} · {expense.type === 'fixed' ? 'Tetap' : expense.type === 'variable' ? 'Variabel' : '—'}</td>
-            <td>{owner === shared ? 'Bersama' : store.name}</td><td>{money(expense.amount)}</td><td>{expense.status === 'paid' ? 'Lunas' : expense.status === 'unpaid' ? 'Belum dibayar' : '—'}</td>
+            <td>{owner === shared ? 'Bersama' : store.name}</td><td className="numeric">{money(expense.amount)}</td><td>{expense.status === 'paid' ? 'Lunas' : expense.status === 'unpaid' ? 'Belum dibayar' : '—'}</td>
             <td><div className="actions"><button onClick={() => {
               setEditing(record); setScope(owner); setClassification(expense.classification ?? 'operating'); setFormVersion(version => version + 1)
-            }}>Edit</button><button className="danger" onClick={() => { if (confirm(`Hapus pengeluaran ${expense.name}?`)) { onDelete(record); if (editing?.expense.id === expense.id) clear() } }}>Hapus</button>
-              {expense.recurring && <button disabled={!eligible} onClick={() => {
+            }}>Edit</button><button className="danger" onClick={async () => { if (await confirm({ title: 'Hapus pengeluaran?', message: `Hapus ${expense.name} dari catatan biaya?`, action: 'Hapus pengeluaran', destructive: true })) { onDelete(record); if (editing?.expense.id === expense.id) clear() } }}>Hapus</button>
+              {expense.recurring && <button disabled={!eligible} onClick={async () => {
                 const entry = nextRecurringExpense(expense, month, allRows)
-                if (entry && confirm(`Catat ${expense.name} sebesar ${money(expense.amount)} untuk ${month}?`)) onSave({ expense: entry, owner })
+                if (entry && await confirm({ title: 'Catat biaya rutin?', message: `Catat ${expense.name} sebesar ${money(expense.amount)} untuk ${month}?`, action: 'Catat biaya' })) onSave({ expense: entry, owner })
               }}>Catat biaya rutin</button>}
             </div></td></tr>
         })}
@@ -121,11 +133,39 @@ export function ExpensesView({ store, stores, sharedRows, onSave, onDelete }: {
 
 export function ProfitLossView({ report }: { report: Report }) {
   const table = profitLossTable(report)
+  const boundaries = [
+    ['Pendapatan penjualan', 'Penjualan bersih', true],
+    ['Harga pokok penjualan', 'Laba kotor', false],
+    ['Biaya dan penyesuaian operasional', 'Laba operasional', true],
+    ['Non-operasional dan pajak', 'Laba bersih', false],
+  ] as const
+  let index = 0
+  const parts = boundaries.flatMap(([title, label, open]) => {
+    const end = table.rows.findIndex(row => row[0] === label)
+    if (end < index) return []
+    const items = table.rows.slice(index, end)
+    index = end + 1
+    return [{ title, items, subtotal: table.rows[end], open }]
+  })
+  function line([name, amount, status]: (typeof table.rows)[number], subtotal = false) {
+    return <div className={`statement-line ${subtotal ? 'subtotal' : ''} ${name === 'Laba bersih' ? 'statement-final' : ''}`} key={name}>
+      <span>{name}</span><span className={`badge ${status === 'Estimasi' ? 'neutral' : status === 'Belum tersedia' ? 'badge-muted' : ''}`}>{status}</span>
+      <b className="numeric">{typeof amount === 'number' ? money(amount) : '—'}</b>
+    </div>
+  }
   return <>
-    <section className="card panel"><h3>Laporan periode terpilih</h3>
-      <p className="muted">Diskon seller dipisahkan dari potongan marketplace hanya jika dikenali di sumber. Jika belum terurai, penjualan bersih memakai omzet dan refund yang tercatat; sisa potongan ada pada biaya marketplace.</p>
-      <p className="muted">HPP memperhitungkan unit yang kembali ke stok jika jumlahnya tersedia. Laba bersih memakai biaya non-operasional dan pajak yang dicatat.</p>
-      <BusinessTable table={table}/>
+    <section className="card panel statement">
+      <div className="panel-heading"><div><h2>Laporan periode terpilih</h2><p>Nominal berdasarkan data toko dan periode pada filter.</p></div></div>
+      {!report.expenseKnown && <p className="notice">Biaya operasional belum dicatat. Laba bersih belum dapat ditetapkan.</p>}
+      {parts.map(part => <div className="statement-section" key={part.title}>
+        <details open={part.open}><summary>{part.title}</summary>
+          {part.items.map(row => line(row))}
+        </details>
+        {line(part.subtotal, true)}
+      </div>)}
+      <details className="source-note"><summary>Definisi komponen laporan</summary>
+        <p className="muted">Diskon seller berpindah dari potongan marketplace bila dikenali di sumber. HPP dikoreksi untuk unit yang tercatat kembali ke stok. Pajak dan biaya non-operasional hanya masuk jika dicatat.</p>
+      </details>
     </section>
     <Notices report={report}/>
   </>

@@ -39,6 +39,17 @@ it('membatasi deteksi CSV ke Iklan meskipun header Penghasilan juga cocok', asyn
   expect(detect(unknown)).toMatchObject({ kind: 'ads', score: 0 })
 })
 
+it('menolak identitas HPP yang berpotensi sebagai formula spreadsheet', async () => {
+  const { importCosts } = await import('./transfer')
+  const csv = 'productId,sku,variationId,name,variation,cost\n=1+1,SKU-X,,,Produk,100'
+  await expect(importCosts(new File([csv], 'hpp.csv'))).rejects.toThrow(/formula/)
+})
+
+it('menolak file import yang melebihi batas ukuran', async () => {
+  const { readReport, MAX_IMPORT_BYTES } = await import('./importer')
+  await expect(readReport({ name: 'besar.csv', size: MAX_IMPORT_BYTES + 1 } as File)).rejects.toThrow(/melebihi batas/)
+})
+
 it('menandai laporan tanpa transaksi dan melarang penyimpanan preview parsial', async () => {
   const { canSaveReport } = await import('./importer')
   const header = ['Date', 'Ad Spend']

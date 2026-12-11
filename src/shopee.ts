@@ -1,5 +1,5 @@
 import { date, normalize, rupiah, str, type ParseResult, type Sheet } from './importer'
-import { isoDate, type Adjustment, type Ad, type Income, type IncomeCheck, type Kind, type Order, type ShopeeOptions } from './model'
+import { isoDate, type Adjustment, type Ad, type Income, type IncomeCheck, type Kind, type Order, type ShopeeOptions, type SupportingCheck } from './model'
 
 const column = (header: unknown[], ...aliases: string[]) => {
   const names = aliases.map(normalize)
@@ -59,17 +59,25 @@ function parseIncome(sheet: Sheet, header: number) {
   const payout = col('Total Penghasilan')
   const refund = col('Jumlah Pengembalian Dana ke Pembeli')
   const autoAds = col('Biaya Isi Saldo Otomatis (dari Penghasilan)')
+  const sku = col('Nomor Referensi SKU', 'SKU', 'SKU Produk')
+  const variationId = col('ID Variasi', 'Variation ID', 'Model ID')
+  const variation = col('Nama Variasi', 'Variasi')
+  const line = col('ID Baris Pesanan', 'Order Item ID', 'Item Line ID')
   const application = col('No. Pengajuan')
   const product = col('ID Produk')
   const name = col('Nama Produk')
   if ([level, order, created, released, gross, payout, refund, autoAds, application, product, name].some(i => i < 0)) {
     return { rows: [], errors: ['Header Penghasilan Shopee belum lengkap. Periksa worksheet Penghasilan dan baris header.'] }
   }
-  const orderDates = new Map<string, { released: string; created: string }>()
+  const orderDates = new Map<string, { released: string; created: string; reference?: string }[]>()
   for (const row of sheet.rows.slice(header + 1)) {
     if (normalize(row[level]) !== 'order') continue
-    try { orderDates.set(str(row[order]), { released: date(row[released]), created: date(row[created]) }) }
-    catch { /* The transaction validator reports invalid dates. */ }
+    try {
+      const key = str(row[order])
+      const dates = orderDates.get(key) ?? []
+      dates.push({ released: date(row[released]), created: date(row[created]), reference: valueOf(row, application) })
+      orderDates.set(key, dates)
+    } catch { /* The transaction validator reports invalid dates. */ }
   }
   const parsed = parseRows<Income>(sheet, header, row => {
     const type = normalize(row[level])
@@ -84,13 +92,20 @@ function parseIncome(sheet: Sheet, header: number) {
       const n = xlsxMoney(row[i])
       if (n !== undefined) components[`${i + 1} · ${title}`] = n
     }
-    const dates = orderDates.get(id)
+    const reference = valueOf(row, application)
+    const candidates = (orderDates.get(id) ?? []).filter(entry => !reference || entry.reference === reference)
+    const inherit = (key: 'released' | 'created') => {
+      const values = new Set(candidates.map(entry => entry[key]))
+      if (values.size !== 1) throw new Error('Tanggal pada baris Sku kosong dan tidak dapat dipasangkan secara unik dengan Order.')
+      return [...values][0]
+    }
     return {
-      order: id, date: type === 'sku' && missing(row[released]) && dates ? dates.released : date(row[released]), fees: 0,
+      order: id, date: type === 'sku' && missing(row[released]) ? inherit('released') : date(row[released]), fees: 0,
       refund: xlsxMoney(row[refund]), autoAds: xlsxMoney(row[autoAds]),
       shopee: {
-        level: type === 'order' ? 'Order' : 'Sku', orderDate: type === 'sku' && missing(row[created]) && dates ? dates.created : date(row[created]), gross: grossValue, payout: payoutValue, components,
-        application: valueOf(row, application), productId: valueOf(row, product), name: valueOf(row, name),
+        level: type === 'order' ? 'Order' : 'Sku', orderDate: type === 'sku' && missing(row[created]) ? inherit('created') : date(row[created]), gross: grossValue, payout: payoutValue, components,
+        application: reference, productId: valueOf(row, product), name: valueOf(row, name),
+        sku: valueOf(row, sku), variationId: valueOf(row, variationId), variation: valueOf(row, variation), lineId: valueOf(row, line),
       },
     }
   }, level)
@@ -111,7 +126,11 @@ function parseOrders(sheet: Sheet, header: number) {
   const subtotal = col('Subtotal Pesanan')
   const sold = col('Harga Setelah Diskon')
   const units = col('Jumlah')
-  const returned = col('Returned quantity')
+  const returned = col('Returned quantity', 'Jumlah Dikembalikan', 'Jumlah Retur')
+  const restocked = col('Unit Kembali ke Stok', 'Restocked Quantity')
+  const productId = col('ID Produk', 'Product ID')
+  const variationId = col('ID Variasi', 'Variation ID', 'Model ID')
+  const lineId = col('ID Baris Pesanan', 'Order Item ID', 'Item Line ID')
   const status = col('Status Pesanan')
   const returnStatus = col('Status Pembatalan/ Pengembalian')
   const parentSku = col('SKU Induk')
@@ -125,15 +144,17 @@ function parseOrders(sheet: Sheet, header: number) {
     if (!id) throw new Error('Nomor pesanan kosong.')
     const count = quantity(row[units])
     const returnedCount = quantity(row[returned])
+    const restockedCount = quantity(row[restocked])
+    if (restockedCount !== undefined && restockedCount > (returnedCount ?? 0)) throw new Error('Unit kembali ke stok melebihi unit retur.')
     if (count !== undefined && returnedCount !== undefined && returnedCount > count) throw new Error('Unit retur melebihi unit terjual.')
     const salePrice = xlsxMoney(row[sold])
     const revenue = xlsxMoney(row[subtotal]) ?? (count !== undefined && salePrice !== undefined ? count * salePrice : undefined)
     if (revenue === undefined) throw new Error('Subtotal atau harga × unit tidak tersedia.')
     const completed = row[complete]
     return {
-      order: id, date: date(row[created]), status: valueOf(row, status), returnStatus: valueOf(row, returnStatus),
+      order: id, productId: valueOf(row, productId), variationId: valueOf(row, variationId), lineId: valueOf(row, lineId), date: date(row[created]), status: valueOf(row, status), returnStatus: valueOf(row, returnStatus),
       parentSku: valueOf(row, parentSku), sku: valueOf(row, sku) ?? valueOf(row, parentSku),
-      name: valueOf(row, name), variation: valueOf(row, variant), quantity: count, returned: returnedCount,
+      name: valueOf(row, name), variation: valueOf(row, variant), quantity: count, returned: returnedCount, restocked: restockedCount,
       originalPrice: xlsxMoney(row[original]), salePrice, revenue,
       completedAt: missing(completed) ? undefined : date(completed),
     }
@@ -250,6 +271,22 @@ function readSummary(sheet: Sheet | undefined, period: NativeResult['period'], n
   notes.push('Nominal pembanding worksheet Summary belum dikenali.')
   return []
 }
+function readSupportingCheck(sheet: Sheet, worksheet: SupportingCheck['worksheet'], period: NativeResult['period']): SupportingCheck {
+  const labels = worksheet === 'Seller Fee'
+    ? ['Total Seller Fee', 'Seller Fee Total', 'Total Biaya Penjual']
+    : ['Total Shipping Fee Discrepancy', 'Shipping Fee Discrepancy Total', 'Total Selisih Biaya Pengiriman', 'Total Selisih Ongkir']
+  const amounts = sheet.rows.slice(0, 50).flatMap(row => {
+    const index = column(row, ...labels)
+    if (index < 0) return []
+    return row.slice(index + 1).flatMap(value => {
+      try {
+        const amount = xlsxMoney(value)
+        return amount === undefined ? [] : [amount]
+      } catch { return [] }
+    })
+  })
+  return { worksheet, periodStart: period?.from, periodEnd: period?.to, amount: amounts.length === 1 ? amounts[0] : undefined }
+}
 export function parseShopee(sheets: Sheet[], filename: string): NativeResult | undefined {
   const find = (name: string) => sheets.find(sheet => normalize(sheet.name) === normalize(name))
   const income = find('Penghasilan')
@@ -262,10 +299,13 @@ export function parseShopee(sheets: Sheet[], filename: string): NativeResult | u
       if (result.rows.length && !result.rows.some(row => row.shopee?.level === 'Order')) result.errors.push('Laporan Penghasilan tidak memiliki baris Order.')
       const adjustments = readAdjustment(find('Adjustment'), period, notes)
       const checks = readSummary(find('Summary'), period, notes)
-      for (const name of ['Seller Fee', 'Shipping Fee Discrepancy']) {
-        if (find(name)) notes.push(`Worksheet ${name} terdeteksi. Nominalnya belum diverifikasi terhadap dana cair dan tidak dibukukan ulang.`)
-      }
-      return { kind: 'income', sheet: income.name, header: Math.max(0, header), result, period, options: { adjustments, checks, importNotes: notes }, notes }
+      const supportingChecks = (['Seller Fee', 'Shipping Fee Discrepancy'] as const).flatMap(name => {
+        const sheet = find(name)
+        if (!sheet) return []
+        notes.push(`Worksheet ${name} terdeteksi. Cakupan terhadap dana cair masih memerlukan verifikasi.`)
+        return [readSupportingCheck(sheet, name, period)]
+      })
+      return { kind: 'income', sheet: income.name, header: Math.max(0, header), result, period, options: { adjustments, checks, supportingChecks, importNotes: notes }, notes }
     }
   }
   const orders = find('orders')

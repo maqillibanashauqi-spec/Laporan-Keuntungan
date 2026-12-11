@@ -1,0 +1,21 @@
+﻿HASIL TAHAP 4 — AKURASI KEUANGAN DAN MANAJEMEN BIAYA BISNIS
+
+Impor dan penyimpanan
+• Riwayat per toko menampilkan sumber, periode, baris baru, duplikat, koreksi, dan kegagalan baca. Laporan baru bisa diganti atau dihapus per berkas.
+• Periode iklan agregat yang bertumpang tindih memerlukan konfirmasi pilihan laporan. Sumber yang dikecualikan dapat dipakai kembali.
+• Data IndexedDB lama tetap terbaca. Data lama tanpa asal baris tetap tersimpan sebagai koleksi. Arsip dan biaya bersama ikut disimpan dalam backup.
+
+Unit dan biaya
+• Ringkasan membedakan unit dipesan, retur, penjualan bersih, dan beban HPP. Barang refund atau retur tetap membebani HPP sampai jumlah yang benar-benar kembali ke stok tercatat.
+• Menu Biaya Operasional menyediakan tambah, edit, hapus, pencarian, filter, pengeluaran per toko atau bersama, serta konfirmasi biaya rutin bulanan.
+• Biaya yang sudah termasuk HPP, pembelian persediaan, dan pembelian aset dikeluarkan dari beban operasional. Laba bersih memakai pengeluaran non-operasional dan pajak usaha yang dicatat.
+
+Laba rugi dan rekonsiliasi
+• Menu Laporan Laba Rugi membedakan laba kotor, laba sebelum iklan, laba operasional dan laba bersih dengan mesin perhitungan yang sama dengan Ringkasan.
+• Menu Rekonsiliasi menampilkan nilai sumber, perhitungan, selisih, status, serta alasan yang diketahui.
+• Validasi dua catatan pengguna dan hubungan worksheet Seller Fee dan Shipping Fee Discrepancy dengan dana cair masih memerlukan sampel Shopee yang sudah disanitasi. Aturan pajak dan penyusutan belum dihitung otomatis.
+
+Verifikasi
+• Lint, 37 tes otomatis, dan build produksi lulus.
+• Uji Chromium lulus untuk impor, koreksi, hapus per berkas, biaya rutin, laba rugi, rekonsiliasi, backup, muat ulang, dan tampilan ponsel.
+• Perubahan Tahap 4 tersimpan lokal.

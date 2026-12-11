@@ -1,11 +1,12 @@
 import { resolveCost, costCatalog } from './costs'
+import { expenseTotals } from './expenses'
 import { adPerformance, evaluateAds, profitPlanning } from './adMetrics'
 import { adjustmentTotals, adsBalanceOf, feeCategory, grossOf, isShopeeIncome, matchOrderLines, payoutOf, reportDate, selectAds } from './shopeeFinance'
-import { hasIdentity, identity, type Ad, type Product, type Store } from './model'
+import { hasIdentity, identity, type Ad, type Expense, type Order, type Product, type Store } from './model'
 type ResultStatus = 'unavailable' | 'estimated' | 'complete'
-type Range = { from?: string; to?: string; basis?: 'order' | 'settlement' }
-type Totals = { embeddedRefund: number; refund: number; revenue: number; fees: number; ads: number; hpp: number; units: number; attributed: number; directAds: number; estimatedAds: number }
-const zero = (): Totals => ({ embeddedRefund: 0, refund: 0, revenue: 0, fees: 0, ads: 0, hpp: 0, units: 0, attributed: 0, directAds: 0, estimatedAds: 0 })
+export type Range = { from?: string; to?: string; basis?: 'order' | 'settlement' }
+type Totals = { orderedUnits: number; returnedUnits: number; hppUnits: number; embeddedRefund: number; refund: number; revenue: number; fees: number; ads: number; hpp: number; units: number; attributed: number; directAds: number; estimatedAds: number }
+const zero = (): Totals => ({ orderedUnits: 0, returnedUnits: 0, hppUnits: 0, embeddedRefund: 0, refund: 0, revenue: 0, fees: 0, ads: 0, hpp: 0, units: 0, attributed: 0, directAds: 0, estimatedAds: 0 })
 const totalKeys = Object.keys(zero()) as (keyof Totals)[]
 const add = (target: Totals, row: Totals) => {
   for (const key of totalKeys) target[key] += row[key]
@@ -94,7 +95,15 @@ function reconcileAdTotals(ads: Ad[], markIncomplete: (message: string) => void,
   }
   return reconciled
 }
-export function analyze(store: Store, range: Range = {}) {
+function orderUnits(lines: Order[]) {
+  if (!lines.length || lines.some(line => line.quantity === undefined)) return undefined
+  const orderedUnits = lines.reduce((sum, line) => sum + line.quantity!, 0)
+  const returnedUnits = lines.reduce((sum, line) => sum + (line.returned ?? 0), 0)
+  const restocked = lines.reduce((sum, line) => sum + Math.min(line.restocked ?? 0, line.returned ?? 0), 0)
+  return { orderedUnits, returnedUnits, units: orderedUnits - returnedUnits, hppUnits: orderedUnits - restocked }
+}
+
+export function analyze(store: Store, range: Range = {}, sharedExpenses: Expense[] = []) {
   const warnings = new Set<string>()
   const incomplete = new Set<string>()
   const markIncomplete = (message: string) => { incomplete.add(message); warnings.add(message) }
@@ -160,29 +169,57 @@ export function analyze(store: Store, range: Range = {}) {
   let estimatedUnits = 0
   let unknownUnits = false
   const feeBreakdown = new Map<string, number>()
+  let sellerDiscount = 0
+  let sellerDiscountKnown = false
   const incomeDates = new Set(ledger.map(row => row.date))
   for (const row of ledger) {
     for (const [key, value] of Object.entries(row.shopee.components)) {
       const name = key.replace(/^\d+ · /, '')
       feeBreakdown.set(name, (feeBreakdown.get(name) ?? 0) + value)
+      if (feeCategory(name) === 'Diskon seller') { sellerDiscount -= value; sellerDiscountKnown = true }
     }
     for (const [name, value] of [['Jumlah Pengembalian Dana ke Pembeli', row.refund], ['Biaya Isi Saldo Otomatis (dari Penghasilan)', row.autoAds]] as const) {
       if (value !== undefined && !Object.keys(row.shopee.components).some(key => key.endsWith(` · ${name}`))) {
         feeBreakdown.set(name, (feeBreakdown.get(name) ?? 0) + value)
+      if (feeCategory(name) === 'Diskon seller') { sellerDiscount -= value; sellerDiscountKnown = true }
       }
     }
   }
   let nativeHppEstimated = false
   let estimatedProductAllocation = false
+  let orderSkuCompared = 0
+  let missingSkuGroups = 0
+  let orderGrossCompared = 0, orderPayoutCompared = 0, orderRefundCompared = 0, orderBalanceCompared = 0
   const orderSkuChecks = { groups: 0, grossDifference: 0, payoutDifference: 0, refundDifference: 0, autoAdsDifference: 0 }
+  const skuMismatch = { grossDifference: 0, payoutDifference: 0, refundDifference: 0, autoAdsDifference: 0 }
   for (const [id, orderRows] of nativeByOrder) {
     const included = orderRows.filter(row => scope(reportDate(row, onSettlement)))
     if (!included.length) continue
     const firstDate = orderRows.map(row => reportDate(row, onSettlement)).sort()[0]
     const sku = skuByOrder.get(id) ?? []
     const actual = (ordersById.get(id) ?? []).filter(row => !/batal|cancel/i.test(row.status ?? ''))
-    const actualMatches = matchOrderLines(sku, actual)
-    const missingReturns = actual.some(line => line.returnStatus && !/^(tidak ada|none|no return|-)$/i.test(line.returnStatus.trim()) && line.returned === undefined)
+    const firstSkuByLine = new Map<string, typeof sku[number]>()
+    const skuOccurrences = new Map<string, number>()
+    for (const row of [...sku].sort((a, b) => a.date.localeCompare(b.date))) {
+      const item = row.shopee
+      const productKey = item.lineId ?? JSON.stringify([identity(item), item.variation, item.name])
+      const dateKey = JSON.stringify([row.date, productKey])
+      const occurrence = (skuOccurrences.get(dateKey) ?? 0) + 1
+      skuOccurrences.set(dateKey, occurrence)
+      const key = JSON.stringify([productKey, occurrence])
+      if (!firstSkuByLine.has(key)) firstSkuByLine.set(key, row)
+    }
+    const unitSku = [...firstSkuByLine.values()]
+    const actualMatches = matchOrderLines(unitSku, actual)
+    const unitLines = new Map(unitSku.map((row, index) => [row, actualMatches[index]]))
+    const restockUnknown = actual.some(line => (line.returned ?? 0) > 0 && line.restocked === undefined)
+    if (restockUnknown) markIncomplete('Status masuk kembali ke stok belum tersedia. HPP tetap dibebankan untuk unit retur terkait.')
+    const hasRefund = included.some(row => Boolean(row.refund))
+    const missingReturns = actual.some(line => line.returned === undefined && (hasRefund ||
+      line.returnStatus && !/^(tidak ada|none|no return|-)$/i.test(line.returnStatus.trim())))
+    if (unitSku.length && actual.some(line => !actualMatches.some(matched => matched.includes(line)))) {
+      markIncomplete('Sebagian baris Pesanan tidak dapat dipasangkan secara unik dengan Sku Penghasilan.')
+    }
     if (missingReturns) {
       markIncomplete('Pesanan dengan status pengembalian belum memiliki jumlah retur. HPP yang memakai jumlah awal masih estimasi.')
       nativeHppEstimated = true
@@ -192,14 +229,17 @@ export function analyze(store: Store, range: Range = {}) {
       activeOrders.add(id)
       const details = sku.filter(row => reportDate(row, onSettlement) === day)
       const lines = details.length ? details.map(row => {
-        const matched = actualMatches[sku.indexOf(row)]
-        const product = { productId: row.shopee.productId, name: row.shopee.name, sku: matched.length === 1 ? matched[0].sku : undefined, variationId: matched.length === 1 ? matched[0].variationId : undefined, variation: matched.length === 1 ? matched[0].variation : undefined }
-        const quantity = matched.length && matched.every(line => line.quantity !== undefined)
-          ? matched.reduce((sum, line) => sum + Math.max(0, line.quantity! - (line.returned ?? 0)), 0) : undefined
-        return { product, quantity, refund: row.refund ?? 0, estimate: quantity === undefined && store.shopee?.estimateUnits, gross: row.shopee.gross, payout: row.shopee.payout, autoAds: row.autoAds ?? 0 }
+        const bookUnits = unitLines.has(row)
+        const matched = unitLines.get(row) ?? []
+        const line = matched.length === 1 ? matched[0] : undefined
+        const product = { productId: row.shopee.productId ?? line?.productId, name: row.shopee.name ?? line?.name,
+          sku: row.shopee.sku ?? line?.sku, variationId: row.shopee.variationId ?? line?.variationId, variation: row.shopee.variation ?? line?.variation }
+        const quantity = orderUnits(matched)
+        return { product, quantity, bookUnits, refund: row.refund ?? 0,
+          estimate: !quantity && store.shopee?.estimateUnits, gross: row.shopee.gross, payout: row.shopee.payout, autoAds: row.autoAds ?? 0 }
       }) : (actual.length ? actual : [undefined]).map(row => ({
         product: { productId: row?.productId, sku: row?.sku, variationId: row?.variationId, name: row?.name ?? 'Produk tanpa rincian Sku', variation: row?.variation },
-        quantity: row?.quantity === undefined ? undefined : Math.max(0, row.quantity - (row.returned ?? 0)),
+        quantity: row ? orderUnits([row]) : undefined, bookUnits: !unitSku.length && day === firstDate,
         refund: 0, estimate: false, gross: row?.revenue ?? 0, payout: 0, autoAds: 0,
       }))
       const gross = grossOf(dayOrders)
@@ -209,13 +249,21 @@ export function analyze(store: Store, range: Range = {}) {
       const orderRefund = Math.abs(signedRefund)
       const refundDetails = lines.map(line => (signedRefund > 0 ? 1 : -1) * line.refund)
       if (details.length) {
+        orderSkuCompared++
+        orderGrossCompared += gross
+        orderPayoutCompared += payout
+        orderRefundCompared += orderRefund
+        orderBalanceCompared += balance
         const differences = {
           grossDifference: gross - grossOf(details), payoutDifference: payout - payoutOf(details),
           refundDifference: orderRefund - refundDetails.reduce((sum, amount) => sum + amount, 0),
           autoAdsDifference: balance - credits * adsBalanceOf(details),
         }
         if (Object.values(differences).some(Boolean)) orderSkuChecks.groups++
-        for (const key of Object.keys(differences) as (keyof typeof differences)[]) orderSkuChecks[key] += differences[key]
+        for (const key of Object.keys(differences) as (keyof typeof differences)[]) {
+          orderSkuChecks[key] += differences[key]
+          if (differences[key]) skuMismatch[key]++
+        }
       }
       const weights = lines.map(line => Math.max(0, line.gross))
       const split = (value: number, base: number[]) => {
@@ -238,16 +286,17 @@ export function analyze(store: Store, range: Range = {}) {
         const row = zero()
         const key = hasIdentity(line.product) ? identity(line.product) : JSON.stringify(['native', id, i])
         const cost = resolveCost(line.product, store.costs)?.cost
-        if (day === firstDate) {
+        if (line.bookUnits) {
           if (line.estimate) markIncomplete('Satu baris Sku dipakai sebagai satu unit estimasi atas persetujuan pengguna. HPP dan laba masih estimasi.')
           else if (line.quantity === undefined) markIncomplete('Unit Sku belum diketahui. HPP untuk baris terkait belum dihitung.')
-          row.units = line.estimate ? 1 : line.quantity ?? 0
+          if (line.quantity) Object.assign(row, line.quantity)
+          if (line.estimate) { row.units = 1; row.hppUnits = 1 }
           if (line.estimate) estimatedUnits += 1
           else if (line.quantity === undefined) unknownUnits = true
-          else actualUnits += line.quantity
-          if (row.units && cost === undefined) markIncomplete('Sebagian produk belum memiliki HPP. Laba masih estimasi.')
-          nativeHppEstimated ||= Boolean(line.estimate) || line.quantity === undefined || (row.units > 0 && cost === undefined)
-          row.hpp = row.units * (cost ?? 0)
+          else actualUnits += line.quantity.units
+          if (row.hppUnits && cost === undefined) markIncomplete('Sebagian produk belum memiliki HPP. Laba masih estimasi.')
+          nativeHppEstimated ||= Boolean(line.estimate) || line.quantity === undefined || (row.hppUnits > 0 && cost === undefined)
+          row.hpp = row.hppUnits * (cost ?? 0)
         }
         row.refund = refunds[i]
         row.embeddedRefund = refunds[i]
@@ -255,17 +304,21 @@ export function analyze(store: Store, range: Range = {}) {
         row.fees = revenue[i] - proceeds[i] - (creditBalance ? topups[i] : knownShares[i])
         row.ads = knownShares[i]
         const saved = addProduct(key, line.product, row, cost)
-        if (day === firstDate) {
+        if (line.bookUnits) {
           saved.actualUnits += line.estimate ? 0 : row.units
           saved.estimatedUnits += line.estimate ? row.units : 0
           saved.unitIncomplete ||= (!line.estimate && line.quantity === undefined) || missingReturns
-          saved.costIncomplete ||= row.units > 0 && cost === undefined
+          saved.costIncomplete ||= row.hppUnits > 0 && cost === undefined
         }
         add(getDay(day), row)
       })
-      if (!details.length) warnings.add('Sebagian baris Order tidak memiliki rincian Sku pada tanggal yang sama.')
+      if (!details.length) {
+        missingSkuGroups++
+        markIncomplete('Sebagian baris Order tidak memiliki rincian Sku pada tanggal yang sama.')
+      }
     }
   }
+  if (orderSkuChecks.groups) markIncomplete('Sebagian kelompok Order dan Sku memiliki selisih sebelum alokasi.')
   const summaryChecks = (store.shopee?.checks ?? []).flatMap(check => {
     const rows = nativeOrders.filter(row => row.date >= check.periodStart && row.date <= check.periodEnd)
     if (!rows.some(row => scope(reportDate(row, onSettlement)))) return []
@@ -325,16 +378,19 @@ export function analyze(store: Store, range: Range = {}) {
         if ((markedReturn || hasRefund) && line.returned === undefined) markIncomplete('Unit retur tidak diketahui. HPP menggunakan unit awal pada baris terkait.')
         const missingRefund = markedReturn && !included.some(r => r.refund !== undefined)
         if (missingRefund) markIncomplete('Nominal refund untuk pesanan retur belum tersedia di laporan Penghasilan.')
-        row.units = Math.max(0, (line.quantity ?? 0) - (line.returned ?? 0))
+        Object.assign(row, orderUnits([line]))
+        if ((line.returned ?? 0) > 0 && line.restocked === undefined) {
+          markIncomplete('Status masuk kembali ke stok belum tersedia. HPP tetap dibebankan untuk unit retur terkait.')
+        }
         if (line.quantity === undefined) unknownUnits = true
         else actualUnits += row.units
-        if (row.units && cost === undefined) markIncomplete('Sebagian produk belum memiliki HPP. Laba masih estimasi.')
-        row.hpp = row.units * (cost ?? 0)
+        if (row.hppUnits && cost === undefined) markIncomplete('Sebagian produk belum memiliki HPP. Laba masih estimasi.')
+        row.hpp = row.hppUnits * (cost ?? 0)
         const saved = addProduct(key, product, row, cost)
         saved.actualUnits += row.units
         saved.feesIncomplete ||= missingRefund
         saved.unitIncomplete ||= line.quantity === undefined || ((hasRefund || markedReturn) && line.returned === undefined)
-        saved.costIncomplete ||= row.units > 0 && cost === undefined
+        saved.costIncomplete ||= row.hppUnits > 0 && cost === undefined
         add(getDay(date!), row)
       }
       if (bookSale && sellable.length && !included.length) {
@@ -375,8 +431,12 @@ export function analyze(store: Store, range: Range = {}) {
   let shared = deductedAds
   let attributedKnown = false
   let missingAttribution = false
-  const hasAggregateAds = scopedAds.some(row => row.periodEnd)
-  if (hasAggregateAds) warnings.add('CSV iklan berisi total periode. Keuntungan pada grafik belum dikurangi biaya iklan agregat; biaya itu sudah masuk total dan analisis produk.')
+  const aggregateAds = [...groupBy(scopedAds.filter(row => row.periodEnd), row => JSON.stringify([row.date, row.periodEnd])).values()]
+    .map(rows => ({ from: rows[0].date, to: rows[0].periodEnd!, spend: rows.reduce((sum, row) => sum + row.spend, 0),
+      incomplete: rows.some(row => row.spendMissing) }))
+  const incompleteDailyAds = [...new Set(scopedAds.filter(row => !row.periodEnd && row.spendMissing).map(row => row.date))]
+  const hasAggregateAds = aggregateAds.length > 0
+  if (hasAggregateAds) warnings.add('CSV iklan berisi total periode. Grafik hanya memasukkan biaya agregat ke dalam satu titik jika periode iklan seluruhnya muat pada titik tersebut.')
   const salesProducts = [...products.values()].filter(hasIdentity)
   const salesKeys = new Set(salesProducts.map(row => row.key))
   const adRowsByProduct = new Map<string, Ad[]>()
@@ -457,16 +517,18 @@ export function analyze(store: Store, range: Range = {}) {
   }
   const totals = zero()
   for (const p of products.values()) add(totals, p)
-  const expenses = store.expenses.filter(r => scope(r.date))
-  const expenseKnown = expenses.length > 0
+  const expenses = [...store.expenses, ...sharedExpenses].filter(r => scope(r.date))
+  const { operating: expense, operatingKnown: expenseKnown, nonOperating, tax } = expenseTotals(expenses)
   if (!expenseKnown) markIncomplete('Biaya operasional periode ini belum dicatat. Jika tidak ada biaya, catat Rp 0 untuk periode ini.')
-  const expense = expenses.reduce((sum, r) => sum + r.amount, 0)
   const hasSalesData = activeOrders.size > 0 || totals.revenue !== 0 || totals.fees !== 0
   for (const note of store.shopee?.importNotes ?? []) {
     if (note.includes('Adjustment')) markIncomplete(note)
     else warnings.add(note)
   }
   const adjustments = adjustmentTotals(store, nativeIncome, scope)
+  const supportingChecks = (store.shopee?.supportingChecks ?? []).filter(check =>
+    check.periodStart && check.periodEnd ? (!range.from || check.periodEnd >= range.from) && (!range.to || check.periodStart <= range.to)
+      : !range.from && !range.to)
   const completeSummaryChecks = summaryChecks.filter(check => check.grossDifference !== undefined && check.payoutDifference !== undefined)
   if (ledger.some(row => !completeSummaryChecks.some(check => row.date >= check.periodStart && row.date <= check.periodEnd))) {
     markIncomplete('Omzet dan dana cair belum sepenuhnya dapat diperiksa terhadap worksheet Summary.')
@@ -509,7 +571,8 @@ export function analyze(store: Store, range: Range = {}) {
   const otherUnallocated = cents(unallocated.reduce((sum, p) => sum + p.revenue - p.fees - p.hpp, 0))
   const difference = cents(storeMetrics.profit - productProfit + unallocatedAds - otherUnallocated)
   if (difference !== 0) markIncomplete('Keuntungan produk dan nilai belum teralokasi tidak merekonsiliasi dengan total toko.')
-  const net = storeMetrics.profit + adjustments.appliedAdjustment - expense
+  const operatingProfit = storeMetrics.profit + adjustments.appliedAdjustment - expense
+  const net = operatingProfit - nonOperating - tax
   const roasStatus: ResultStatus = storeMetrics.roas === null || !hasSalesData ? 'unavailable'
     : !adScopeComplete ? 'estimated' : 'complete'
   const reportedAdSpend = scopedAds.reduce((sum, row) => sum + row.spend, 0)
@@ -523,20 +586,47 @@ export function analyze(store: Store, range: Range = {}) {
   const salesKnown = activeOrders.size > 0
   const salesRows = [...products.values()].filter(p => p.units > 0 || p.revenue !== 0)
   const feesKnown = (ledger.length > 0 || incomeDates.size > 0) && !salesRows.some(p => p.feesIncomplete)
-  const hppKnown = unitsKnown && !salesRows.some(p => p.costIncomplete)
+  const hppKnown = !unknownUnits && (totals.orderedUnits > 0 || totals.hppUnits > 0) && !salesRows.some(p => p.costIncomplete)
   const adsKnown = scopedAds.some(ad => !ad.spendMissing) || totals.ads !== 0
   const profitability = profitPlanning({
     ...totals, expense, salesKnown, unitsKnown, feesKnown, hppKnown, expenseKnown, adsKnown, target: store.targetProfitPerUnit,
   })
   const platformFees = totals.fees - totals.embeddedRefund
+  const grossSales = totals.revenue + totals.refund - totals.embeddedRefund
+  const netSales = grossSales - totals.refund - sellerDiscount
+  const marketplace = platformFees - sellerDiscount
+  const grossProfit = netSales - totals.hpp
+  const profitLoss = {
+    grossSales, sellerDiscount: sellerDiscountKnown ? sellerDiscount : undefined,
+    refund: totals.refund, netSales, hpp: hppKnown ? totals.hpp : undefined, grossProfit: hppKnown ? grossProfit : undefined,
+    marketplace: feesKnown ? marketplace : undefined, ads: adsKnown ? totals.ads : undefined,
+    operatingExpense: expenseKnown ? expense : undefined, adjustments: adjustments.adjustmentKnown && !adjustments.pendingAdjustment ? adjustments.appliedAdjustment : undefined,
+    beforeAds: hppKnown && feesKnown ? grossProfit - marketplace : undefined,
+    operatingProfit: hppKnown && feesKnown && adsKnown && expenseKnown ? operatingProfit : undefined,
+    nonOperating: expenses.some(row => row.classification === 'nonOperating' && !row.tax) ? nonOperating : undefined,
+    tax: expenses.some(row => row.classification === 'nonOperating' && row.tax) ? tax : undefined,
+    net: hppKnown && feesKnown && adsKnown && expenseKnown ? net : undefined,
+  }
+  const skuComparison = [
+    { label: 'Omzet Order dan Sku', source: orderGrossCompared, difference: orderSkuChecks.grossDifference, groups: skuMismatch.grossDifference },
+    { label: 'Dana cair Order dan Sku', source: orderPayoutCompared, difference: orderSkuChecks.payoutDifference, groups: skuMismatch.payoutDifference },
+    { label: 'Refund Order dan Sku', source: orderRefundCompared, difference: orderSkuChecks.refundDifference, groups: skuMismatch.refundDifference },
+    { label: 'Saldo otomatis Order dan Sku', source: orderBalanceCompared, difference: orderSkuChecks.autoAdsDifference, groups: skuMismatch.autoAdsDifference },
+  ].map(({ label, source, difference, groups }) => ({
+    label, source: orderSkuCompared ? source : undefined, calculated: orderSkuCompared ? source - difference : undefined,
+    difference: orderSkuCompared ? difference : undefined,
+    mismatch: Boolean(groups) || (Boolean(missingSkuGroups) && orderSkuCompared > 0),
+    note: missingSkuGroups ? `${missingSkuGroups} kelompok Order belum memiliki baris Sku. Perbandingan mencakup kelompok yang tersedia.`
+      : groups ? `${groups} kelompok memiliki selisih pada metrik ini sebelum alokasi.` : undefined,
+  }))
   return {
     ...totals, ...storeMetrics, net, profitability, expenseKnown, platformFees, feeRate: divide(platformFees, totals.revenue),
-    orderSkuChecks, adSummary, adMappings: [...mappingOptions.values()], roasStatus, netStatus, actualUnits, estimatedUnits, unknownUnits,
-    summaryChecks, feeCategories: Object.fromEntries([...feeBreakdown.keys()].map(name => [name, feeCategory(name)])), feeBreakdown: [...feeBreakdown].map(([name, amount]) => ({ name, amount })),
+    orderSkuChecks, skuComparison, profitLoss, adSummary, adMappings: [...mappingOptions.values()], roasStatus, netStatus, actualUnits, estimatedUnits, unknownUnits,
+    summaryChecks, supportingChecks, feeCategories: Object.fromEntries([...feeBreakdown.keys()].map(name => [name, feeCategory(name)])), feeBreakdown: [...feeBreakdown].map(([name, amount]) => ({ name, amount })),
     reconciliation: { productProfit, unallocatedAds, otherUnallocated, difference },
     shopee: nativeOrders.length ? { ...shopeeTotals, hppEstimated: nativeHppEstimated } : undefined, ...adjustments,
     directGmvKnown, reportedAdSpend, adDirectGmv, reportedAdRoas, reportedDirectRoas, adCount: scopedAds.length, hasAggregateAds, netMargin: divide(net, totals.revenue), expense, orders: activeOrders.size, attributedKnown,
-    targetProfitPerUnit: store.targetProfitPerUnit, comparablePeriods,
+    targetProfitPerUnit: store.targetProfitPerUnit, comparablePeriods, aggregateAds, incompleteDailyAds, expenseEntries: expenses,
     costCatalog: costCatalog(store, productResults.filter(p => p.isProduct)),
     products: productResults,
     daily: [...daily].sort(([a], [b]) => a.localeCompare(b)).map(([date, values]) => ({ date, ...values, ...metrics(values) })),

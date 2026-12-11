@@ -17,7 +17,7 @@ export const fields: Record<Kind, Record<string, Field>> = {
     order, date: field('Tanggal Pesanan', ['Order Creation Date', 'Waktu Pesanan Dibuat'], true), ...product,
     quantity: field('Jumlah Unit', ['Quantity', 'Jumlah']), revenue: field('Omzet Baris Sebelum Refund', ['Line Revenue', 'Subtotal Produk'], true),
     status: field('Status Pesanan', ['Order Status']), lineId: field('ID Baris Pesanan', ['Order Item ID']),
-    returned: field('Unit Retur', ['Returned Quantity']),
+    returned: field('Unit Retur', ['Returned Quantity']), restocked: field('Unit Kembali ke Stok', ['Restocked Quantity']),
   },
   income: {
     order, date: field('Tanggal Pencairan', ['Release Date', 'Escrow Release Date', 'Tanggal Dana Dilepaskan'], true),
@@ -129,8 +129,10 @@ export function parseReport<K extends Kind>(kind: K, sheet: Sheet, header: numbe
       if (kind === 'orders') {
         const units = quantity('quantity')
         const returned = quantity('returned')
+        const restocked = quantity('restocked')
+        if (restocked !== undefined && restocked > (returned ?? 0)) throw new Error('unit kembali ke stok melebihi unit retur')
         if (units !== undefined && returned !== undefined && returned > units) throw new Error('unit retur melebihi jumlah unit')
-        results.push({ ...item, order: orderNumber!, date: day, revenue: amount('revenue', true)!, quantity: units, returned, status: optional('status'), lineId: optional('lineId') } as Rows[K])
+        results.push({ ...item, order: orderNumber!, date: day, revenue: amount('revenue', true)!, quantity: units, returned, restocked, status: optional('status'), lineId: optional('lineId') } as Rows[K])
       } else if (kind === 'income') {
         const refund = amount('refund')
         const autoAds = amount('autoAds')

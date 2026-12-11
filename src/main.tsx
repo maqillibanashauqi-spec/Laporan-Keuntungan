@@ -1,21 +1,27 @@
-import { deleteReport, saveReport } from './reports'
 import { lazy, Suspense, useEffect, useMemo, useState, type FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
-import { ArrowDownToLine, ArrowUpRight, BarChart3, Boxes, CalendarDays, Database, FlaskConical, LayoutDashboard, Megaphone, Plus, ShieldCheck, Store as StoreIcon, Upload, WalletCards } from 'lucide-react'
+import { ArrowDownToLine, ArrowUpRight, BarChart3, Boxes, CalendarDays, Database, FlaskConical, LayoutDashboard, Megaphone, Plus, ShieldCheck, Store as StoreIcon, Upload, WalletCards, Receipt, ClipboardCheck, CalendarRange, Layers, ListChecks } from 'lucide-react'
 import { setCosts } from './costs'
 import { analyze } from './engine'
 import { Dashboard, Notices, ProductTable, summary } from './Dashboard'
+import { BusinessReportPanel, ComparisonControls, QualityView, ReportExport } from './BusinessViews'
+import { comparisonPeriods, consolidatedAnalysis, type Period } from './businessAnalysis'
+import { comparisonTable, consolidatedTable, operatingExpensesTable, profitLossTable, qualityTable, reconciliationTable, type BusinessReportTable, type Comparison } from './businessTables'
+import { ExpensesView, ProfitLossView, ReconciliationView } from './FinanceViews'
+import { sharedExpensesFor } from './expenses'
 import { demo } from './demo'
-import { hasIdentity, identity, money, newStore, type Cost, type Product, type Store } from './model'
+import { hasIdentity, identity, newStore, type Cost, type Product, type Store } from './model'
 import { load, save, type State } from './storage'
-import { download, excel, exportCosts, importCosts, pdf, restore } from './transfer'
+import { download, excel, exportBusiness, exportCosts, importCosts, pdf, restore } from './transfer'
 import './styles.css'
 
 const ImportView = lazy(() => import('./ImportView').then(module => ({ default: module.ImportView })))
 
 const tabs = [
   ['dashboard', 'Ringkasan', LayoutDashboard], ['products', 'Analisis produk', BarChart3], ['ads', 'Analisis iklan', Megaphone],
-  ['import', 'Impor laporan', Upload], ['costs', 'Database HPP', Boxes], ['stores', 'Manajemen toko', StoreIcon], ['data', 'Ekspor & backup', Database],
+  ['comparison', 'Perbandingan Periode', CalendarRange], ['consolidated', 'Analisis Multi-Toko', Layers],
+  ['quality', 'Pusat Kualitas Data', ListChecks], ['profitLoss', 'Laporan Laba Rugi', Receipt], ['reconciliation', 'Rekonsiliasi', ClipboardCheck],
+  ['import', 'Impor laporan', Upload], ['costs', 'Database HPP', Boxes], ['expenses', 'Biaya Operasional', WalletCards], ['stores', 'Manajemen toko', StoreIcon], ['data', 'Ekspor & backup', Database],
 ] as const
 type Tab = typeof tabs[number][0]
 const number = (value: string) => /^\d+$/.test(value.trim()) && Number.isSafeInteger(Number(value)) ? Number(value) : undefined
@@ -81,6 +87,7 @@ function App() {
   const [tab, setTab] = useState<Tab>('dashboard')
   const [from, setFrom] = useState('')
   const [to, setTo] = useState('')
+  const [baseline, setBaseline] = useState<Period>({ from: '', to: '' })
   const [basis, setBasis] = useState<'order' | 'settlement'>('order')
   const [message, setMessage] = useState('')
   const [draft, setDraft] = useState('')
@@ -92,7 +99,7 @@ function App() {
   const store = demoMode ? demo : active
   const invalidRange = Boolean(from && to && from > to)
   const inRange = { from: invalidRange ? '' : from, to: invalidRange ? '' : to, basis }
-  const report = useMemo(() => store ? analyze(store, { from: invalidRange ? '' : from, to: invalidRange ? '' : to, basis }) : null, [store, from, to, basis, invalidRange])
+  const report = useMemo(() => store ? analyze(store, { from: invalidRange ? '' : from, to: invalidRange ? '' : to, basis }, demoMode ? [] : sharedExpensesFor(state.sharedExpenses ?? [], store.id)) : null, [store, from, to, basis, invalidRange, state.sharedExpenses, demoMode])
   const updateTarget = demoMode ? undefined : (target?: number) => changeStore(s => ({ ...s, targetProfitPerUnit: target }))
   const updateMapping = demoMode ? undefined : (key: string, product: string) => changeStore(s => {
     const adMappings = { ...s.adMappings }
@@ -100,6 +107,20 @@ function App() {
     else delete adMappings[key]
     return { ...s, adMappings }
   })
+  const comparison = useMemo<Comparison | undefined>(() => {
+    if (!store || !report || invalidRange || (tab !== 'comparison' && tab !== 'data')) return undefined
+    const periods = comparisonPeriods(report, { from, to, basis }, baseline)
+    if (!periods) return undefined
+    const shared = demoMode ? [] : sharedExpensesFor(state.sharedExpenses ?? [], store.id)
+    return {
+      current: { period: periods.current, report: analyze(store, { ...periods.current, basis }, shared) },
+      baseline: { period: periods.baseline, report: analyze(store, { ...periods.baseline, basis }, shared) },
+      basis: basis === 'order' ? 'tanggal pesanan' : 'tanggal pencairan',
+    }
+  }, [store, report, invalidRange, tab, basis, baseline, from, to, demoMode, state.sharedExpenses])
+  const consolidated = useMemo(() => !invalidRange && (tab === 'consolidated' || tab === 'data') && (demoMode || state.stores.length > 0)
+    ? consolidatedAnalysis(demoMode ? [demo] : state.stores, demoMode ? [] : state.sharedExpenses ?? [], { from, to, basis }) : undefined,
+  [invalidRange, tab, demoMode, state.stores, state.sharedExpenses, from, to, basis])
   const stats = report ? summary(report) : []
   const updateCosts = (updates: { product: Product; cost?: number }[]) => changeStore(s => ({ ...s, costs: setCosts(s.costs, updates) }))
   const context = `${store?.name ?? 'LaporanKeuntungan'} · ${demoMode ? 'DEMO SINTETIS · ' : ''}${basis === 'order' ? 'Tanggal pesanan' : 'Tanggal pencairan'} · ${inRange.from || 'awal'} s.d. ${inRange.to || 'akhir'}`
@@ -113,7 +134,7 @@ function App() {
     event.preventDefault()
     if (!draft.trim() || !loaded) return
     const entry = newStore(draft.trim())
-    setState(previous => ({ stores: [...previous.stores, entry], active: entry.id }))
+    setState(previous => ({ ...previous, stores: [...previous.stores, entry], active: entry.id }))
     setDraft('')
     setDemo(false)
     navigate('dashboard')
@@ -124,12 +145,20 @@ function App() {
     setFrom(next ? '2026-04-01' : '')
     setTo(next ? '2026-05-31' : '')
     setBasis('order')
+    setBaseline({ from: '', to: '' })
     navigate('dashboard')
   }
   const storeForm = <form className="actions" onSubmit={create}><input aria-label="Nama toko baru" placeholder="Nama toko baru" value={draft} onChange={e => setDraft(e.target.value)} required/><button className="primary" disabled={!loaded}><Plus size={16}/> Tambah toko</button></form>
   const copy = () => navigator.clipboard.writeText([context, ...stats.map(([name, value]) => `${name}  ${value}`), ...(report?.warnings ?? [])].join('\n')).then(() => notify('Ringkasan disalin.'))
   const run = (operation: () => Promise<unknown>) => { void operation().catch(err => notify(reason(err))) }
-  const isAnalysis = ['dashboard', 'products', 'ads'].includes(tab)
+  const isAnalysis = ['dashboard', 'products', 'ads', 'profitLoss', 'reconciliation', 'quality', 'comparison', 'consolidated', 'expenses'].includes(tab)
+  const exportTable = (table: BusinessReportTable, format: 'xlsx' | 'pdf') => run(() => exportBusiness([table],
+    format, tab === 'consolidated' ? context.replace(/^.*? · /, 'Semua toko · ') : context))
+  const reportsForExport = report && store && tab === 'data' ? [
+    profitLossTable(report), operatingExpensesTable(report, store.name), reconciliationTable(report), qualityTable(report),
+    ...(comparison ? [comparisonTable(comparison)] : []),
+    ...(consolidated ? [consolidatedTable(consolidated)] : []),
+  ] : []
   return <div className="app-shell">
     <aside className="sidebar">
       <button className="brand" onClick={() => navigate('dashboard')}><span className="brand-icon"><BarChart3 size={23}/></span><span>Laporan<span>Keuntungan</span><small>Analitik seller Shopee</small></span></button>
@@ -137,48 +166,61 @@ function App() {
         if (e.target.value === 'demo') return
         setState(previous => ({ ...previous, active: e.target.value }))
         if (demoMode) chooseDemo()
-        setFrom(''); setTo('')
+        setFrom(''); setTo(''); setBaseline({ from: '', to: '' })
       }}><option value="" disabled>Pilih toko</option>{demoMode && <option value="demo">Toko Demo</option>}{state.stores.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}</select></label></div>
-      <nav aria-label="Navigasi utama">{tabs.map(([key, title, Icon], index) => <div key={key}>{(index === 0 || index === 3 || index === 6) && <p className="nav-label">{index === 0 ? 'ANALISIS' : index === 3 ? 'KELOLA' : 'DATA'}</p>}<button aria-current={tab === key ? 'page' : undefined} className={tab === key ? 'selected' : ''} onClick={() => navigate(key)}><Icon size={18}/>{title}</button></div>)}</nav>
+      <nav aria-label="Navigasi utama">{tabs.map(([key, title, Icon]) => <div key={key}>{(key === 'dashboard' || key === 'import' || key === 'data') && <p className="nav-label">{key === 'dashboard' ? 'ANALISIS' : key === 'import' ? 'KELOLA' : 'DATA'}</p>}<button aria-current={tab === key ? 'page' : undefined} className={tab === key ? 'selected' : ''} onClick={() => navigate(key)}><Icon size={18}/>{title}</button></div>)}</nav>
       <div className="sidebar-foot"><ShieldCheck size={18}/><div><strong>Penyimpanan lokal</strong><small>Data tersimpan di browser ini</small></div></div>
     </aside>
     <main>
-      <header className="top"><div><div className="breadcrumb"><span>LaporanKeuntungan</span><span> / </span>{tabs.find(t => t[0] === tab)?.[1]}</div><h1>{tab === 'dashboard' ? 'Ringkasan keuangan' : tabs.find(t => t[0] === tab)?.[1]}</h1><p>{tab === 'dashboard' ? 'Pantau penjualan, biaya, dan keuntungan toko Anda.' : store ? store.name : 'Kelola data toko dan laporan Shopee.'}</p></div>
+      <header className="top"><div><div className="breadcrumb"><span>LaporanKeuntungan</span><span> / </span>{tabs.find(t => t[0] === tab)?.[1]}</div><h1>{tab === 'dashboard' ? 'Ringkasan keuangan' : tabs.find(t => t[0] === tab)?.[1]}</h1><p>{tab === 'dashboard' ? 'Pantau penjualan, biaya, dan keuntungan toko Anda.' : tab === 'consolidated' ? 'Seluruh toko lokal' : store ? store.name : 'Kelola data toko dan laporan Shopee.'}</p></div>
         <div className="actions"><button onClick={chooseDemo}><FlaskConical size={16}/>{demoMode ? 'Keluar demo' : 'Lihat demo'}</button><button className="primary" onClick={() => navigate('import')}><Upload size={16}/> Impor laporan</button></div>
       </header>
       {demoMode && <p className="demo-banner"><FlaskConical size={17}/> <strong>Mode demo</strong> · Seluruh transaksi dan angka adalah data sintetis.</p>}
       {storageError && <p className="notice" role="alert">{storageError}</p>}
       {message && <p className="notice" role="status">{message} <button className="text-button" onClick={() => setMessage('')}>Tutup</button></p>}
-      {store && isAnalysis && <div className="filterbar card"><div><CalendarDays size={18}/> <strong>Periode laporan</strong></div><div className="actions"><label>Dari <input aria-label="Tanggal mulai" type="date" value={from} onChange={e => setFrom(e.target.value)}/></label><label>Sampai <input aria-label="Tanggal akhir" type="date" value={to} onChange={e => setTo(e.target.value)}/></label><select aria-label="Basis tanggal" value={basis} onChange={e => setBasis(e.target.value as typeof basis)}><option value="order">Tanggal pesanan</option><option value="settlement">Tanggal pencairan</option></select><button className="text-button" onClick={() => { setFrom(''); setTo('') }}>Reset</button></div></div>}
-      {invalidRange && isAnalysis && <p className="notice" role="alert">Tanggal mulai melebihi tanggal akhir. Ringkasan sementara menampilkan seluruh periode.</p>}
+      {store && isAnalysis && <div className="filterbar card"><div><CalendarDays size={18}/> <strong>Periode laporan</strong></div><div className="actions"><label>Dari <input aria-label="Tanggal mulai" type="date" value={from} onChange={e => setFrom(e.target.value)}/></label><label>Sampai <input aria-label="Tanggal akhir" type="date" value={to} onChange={e => setTo(e.target.value)}/></label><select aria-label="Basis tanggal" value={basis} onChange={e => setBasis(e.target.value as typeof basis)}><option value="order">Tanggal pesanan</option><option value="settlement">Tanggal pencairan</option></select><button className="text-button" onClick={() => { setFrom(''); setTo(''); setBaseline({ from: '', to: '' }) }}>Reset</button></div></div>}
+      {invalidRange && isAnalysis && <p className="notice" role="alert">Tanggal mulai melebihi tanggal akhir. {tab === 'comparison' || tab === 'consolidated' ? 'Perbaiki tanggal untuk menghitung laporan.' : 'Laporan sementara menampilkan seluruh periode.'}</p>}
       {!store && tab !== 'stores' && tab !== 'data' && <section className="card empty"><span className="empty-icon"><WalletCards size={30}/></span><h2>Siapkan toko pertama Anda</h2><p>Buat toko untuk mulai mengimpor laporan dan melihat keuntungan.</p>{storeForm}<button className="text-button" onClick={chooseDemo}>Jelajahi dengan data demo <ArrowUpRight size={15}/></button></section>}
       {report && tab === 'dashboard' && <Dashboard key={store?.id} report={report} onTarget={updateTarget}/>}
       {report && (tab === 'products' || tab === 'ads') && <><Notices report={report}/><ProductTable key={`${store?.id}-${tab}`} report={report} adsOnly={tab === 'ads'} onCosts={demoMode ? undefined : updateCosts} onTarget={updateTarget} onMapping={updateMapping}/></>}
-      {store && (tab === 'import' || tab === 'costs') && (demoMode ? <section className="card panel"><h3>Gunakan toko lokal untuk mengubah data</h3><div className="actions"><button onClick={chooseDemo}>Keluar demo</button>{storeForm}</div></section> : tab === 'import' ? <Suspense fallback={<p role="status">Memuat modul impor…</p>}><ImportView key={store.id} store={store} onOptions={options => changeStore(s => ({ ...s, shopee: { ...s.shopee, ...options } }))} onDelete={kind => changeStore(s => deleteReport(s, kind))} onImport={(kind, result, replace, metadata, options) => {
-        if (result.errors.length || !result.rows.length) return
-        changeStore(s => saveReport(s, kind, result.rows, replace, metadata, options))
-        notify('Validasi laporan selesai. Periksa kartu laporan untuk jumlah baris tersimpan.')
-      }}/></Suspense> : report && <Costs key={store.id} report={report} store={store} notify={notify} update={updateCosts}/>)}
+      {store && (tab === 'import' || tab === 'costs') && (demoMode ? <section className="card panel"><h3>Gunakan toko lokal untuk mengubah data</h3><div className="actions"><button onClick={chooseDemo}>Keluar demo</button>{storeForm}</div></section> : tab === 'import' ? <Suspense fallback={<p role="status">Memuat modul impor…</p>}><ImportView key={store.id} store={store} onOptions={options => changeStore(s => ({ ...s, shopee: { ...s.shopee, ...options } }))}
+        onSave={next => changeStore(s => ({ ...s, orders: next.orders, income: next.income, ads: next.ads,
+          reportImports: next.reportImports, importArchive: next.importArchive, shopee: next.shopee }))}/></Suspense> : report && <Costs key={store.id} report={report} store={store} notify={notify} update={updateCosts}/>)}
       {tab === 'stores' && <><section className="card panel"><h3>Toko lokal</h3>{storeForm}<div className="scroll"><table><thead><tr><th>Nama toko</th><th>Laporan tersimpan</th><th>Aksi</th></tr></thead><tbody>{state.stores.map(s => <tr key={s.id}><td><input aria-label={`Nama toko ${s.name}`} defaultValue={s.name} onBlur={e => {
         const name = e.target.value.trim()
         if (!name) { e.target.value = s.name; return }
         if (name !== s.name) setState(previous => ({ ...previous, stores: previous.stores.map(row => row.id === s.id ? { ...row, name } : row) }))
-      }}/></td><td>{s.orders.length + s.income.length + s.ads.length} baris</td><td><div className="actions"><button onClick={() => { setState(p => ({ ...p, active: s.id })); setDemo(false); setFrom(''); setTo(''); navigate('dashboard') }}>Pilih</button><button className="danger" onClick={() => {
+      }}/></td><td>{s.orders.length + s.income.length + s.ads.length} baris</td><td><div className="actions"><button onClick={() => { setState(p => ({ ...p, active: s.id })); setDemo(false); setFrom(''); setTo(''); setBaseline({ from: '', to: '' }); navigate('dashboard') }}>Pilih</button><button className="danger" onClick={() => {
         if (!confirm(`Hapus ${s.name} beserta laporan, HPP, dan biaya operasionalnya?`)) return
-        setState(previous => { const stores = previous.stores.filter(r => r.id !== s.id); return { stores, active: previous.active === s.id ? stores[0]?.id ?? '' : previous.active } })
+        setState(previous => { const stores = previous.stores.filter(r => r.id !== s.id); return { ...previous, stores, active: previous.active === s.id ? stores[0]?.id ?? '' : previous.active } })
       }}>Hapus</button></div></td></tr>)}</tbody></table></div></section>
-      {active && !demoMode && <section className="card panel"><h3>Biaya operasional · {active.name}</h3><form className="form-grid" onSubmit={e => {
-        e.preventDefault()
-        const form = e.currentTarget
-        const fields = new FormData(form)
-        const name = String(fields.get('name')).trim()
-        const amount = number(String(fields.get('amount')))
-        if (!name || amount === undefined) { notify('Isi nama dan nominal biaya operasional yang valid.'); return }
-        const expense = { id: crypto.randomUUID(), date: String(fields.get('date')), name, amount }
-        changeStore(s => ({ ...s, expenses: [...s.expenses, expense] }))
-        form.reset()
-      }}><label>Tanggal<input type="date" name="date" required/></label><label>Nama biaya<input name="name" required/></label><label>Nominal (Rp)<input type="number" min="0" step="1" name="amount" required/></label><button className="primary align-end">Tambah biaya</button></form><div className="scroll"><table><thead><tr><th>Tanggal</th><th>Biaya</th><th>Nominal</th><th>Aksi</th></tr></thead><tbody>{active.expenses.map(r => <tr key={r.id}><td>{r.date}</td><td>{r.name}</td><td>{money(r.amount)}</td><td><button className="danger" onClick={() => { if (confirm(`Hapus biaya ${r.name}?`)) changeStore(s => ({ ...s, expenses: s.expenses.filter(x => x.id !== r.id) })) }}>Hapus</button></td></tr>)}</tbody></table></div></section>}</>}
-      {tab === 'data' && <><section className="card panel"><h3>Ekspor laporan</h3><p className="muted">{report ? context : 'Pilih toko untuk mengekspor laporan.'}</p><div className="actions"><button disabled={!report} onClick={() => report && run(() => excel(report, stats, context))}><ArrowDownToLine size={16}/> Excel</button><button disabled={!report} onClick={() => report && run(() => pdf(report, stats, context))}><ArrowDownToLine size={16}/> PDF</button><button disabled={!report} onClick={() => run(copy)}>Salin ringkasan</button></div></section>
+      </>}
+      {tab === 'comparison' && store && <>
+        <ComparisonControls baseline={baseline} onChange={setBaseline} comparison={comparison}/>
+        {comparison && <BusinessReportPanel table={comparisonTable(comparison)} onExport={format => exportTable(comparisonTable(comparison), format)}/>}
+      </>}
+      {tab === 'consolidated' && consolidated && <BusinessReportPanel table={consolidatedTable(consolidated)} onExport={format => exportTable(consolidatedTable(consolidated), format)}/>}
+      {report && tab === 'quality' && <QualityView report={report} onNavigate={navigate}/>}
+      {report && tab === 'profitLoss' && <><ReportExport onExport={format => exportTable(profitLossTable(report), format)}/><ProfitLossView report={report}/></>}
+      {report && tab === 'reconciliation' && <><ReportExport onExport={format => exportTable(reconciliationTable(report), format)}/><ReconciliationView report={report}/></>}
+      {store && report && tab === 'expenses' && <ReportExport onExport={format => exportTable(operatingExpensesTable(report, store.name), format)}/>}
+      {store && tab === 'expenses' && (demoMode ? <section className="card panel"><h3>Gunakan toko lokal untuk mencatat biaya</h3>{storeForm}</section>
+        : <ExpensesView key={store.id} store={store} stores={state.stores} sharedRows={state.sharedExpenses ?? []}
+          onSave={({ expense, owner }, previous) => setState(current => {
+            const all = [...current.stores.flatMap(s => s.expenses), ...(current.sharedExpenses ?? [])]
+            if (!previous && expense.recurrenceId && all.some(row => row.recurrenceId === expense.recurrenceId && row.recurrenceMonth === expense.recurrenceMonth)) return current
+            const update = (rows: typeof all, key: string) => [
+              ...rows.filter(row => !(previous?.owner === key && row.id === previous.expense.id)),
+              ...(owner === key ? [expense] : []),
+            ]
+            return { ...current, stores: current.stores.map(s => ({ ...s, expenses: update(s.expenses, s.id) })),
+              sharedExpenses: update(current.sharedExpenses ?? [], 'shared') }
+          })}
+          onDelete={({ expense, owner }) => setState(current => ({
+            ...current, stores: current.stores.map(s => s.id === owner ? { ...s, expenses: s.expenses.filter(row => row.id !== expense.id) } : s),
+            sharedExpenses: owner === 'shared' ? current.sharedExpenses?.filter(row => row.id !== expense.id) : current.sharedExpenses,
+          }))}/>)}
+      {tab === 'data' && <><section className="card panel"><h3>Ekspor laporan</h3><p className="muted">{report ? context : 'Pilih toko untuk mengekspor laporan.'}</p><div className="actions"><button disabled={!report} onClick={() => report && run(() => excel(report, stats, context, reportsForExport))}><ArrowDownToLine size={16}/> Excel</button><button disabled={!report} onClick={() => report && run(() => pdf(report, stats, context, reportsForExport))}><ArrowDownToLine size={16}/> PDF</button><button disabled={!report} onClick={() => run(copy)}>Salin ringkasan</button></div></section>
       <section className="card panel"><h3>Backup dan restore</h3><p className="muted">Backup berisi laporan, HPP dan biaya operasional dari semua toko lokal.</p><div className="actions"><button onClick={() => download('laporan-keuntungan-backup.json', JSON.stringify({ version: 1, state }, null, 2), 'application/json')} disabled={!loaded}>Unduh backup</button><label className={`button ${loaded ? '' : 'disabled'}`}>Pulihkan backup<input type="file" hidden disabled={!loaded} accept=".json" onChange={async e => {
         const file = e.target.files?.[0]
         e.currentTarget.value = ''
@@ -186,7 +228,7 @@ function App() {
         try {
           const restored = restore(JSON.parse(await file.text()))
           if (state.stores.length && !confirm('Ganti seluruh data toko lokal dengan isi backup?')) return
-          setState(restored); setDemo(false); setFrom(''); setTo(''); notify('Backup dipulihkan.')
+          setState(restored); setDemo(false); setFrom(''); setTo(''); setBaseline({ from: '', to: '' }); notify('Backup dipulihkan.')
         } catch (err) { notify(reason(err)) }
       }}/></label></div></section></>}
       <footer><ShieldCheck size={15}/> Pemrosesan laporan di perangkat Anda</footer>

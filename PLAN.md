@@ -28,3 +28,13 @@ Omzet berasal dari nilai baris produk, dikurangi refund aktual yang dipetakan te
 - Pemetaan manual iklan dan target laba disimpan per toko serta dipulihkan dari backup JSON. Analisis dan ekspor memakai mesin perhitungan yang sama.
 - Uji regresi memakai data sintetis untuk mencakup 722 unit estimasi, perbandingan lintas periode, biaya operasional nol, kompensasi yang belum tersedia, dan pemetaan iklan tanpa perubahan total biaya toko.
 - Validasi berikutnya memerlukan sampel Shopee yang disanitasi untuk mencocokkan kolom dan nominal Summary, Adjustment, Seller Fee, dan Shipping Fee Discrepancy, serta mengulang dua catatan rekonsiliasi yang dilaporkan pengguna. Laporan asli, file backup toko, dan data pembeli disimpan di luar repositori.
+
+## Tahap 4 · Akurasi keuangan dan biaya bisnis
+
+- Arsip impor per toko mencatat sumber baru dan versi koreksi, serta mempertahankan snapshot lama tanpa pemindahan data destruktif. Pemulihan backup mencakup arsip dan pengeluaran bersama.
+- Model keuangan memisahkan unit penjualan dan unit yang membebani HPP, serta laba kotor, laba operasional, dan laba bersih. Klasifikasi biaya mencegah pengurangan HPP, persediaan, dan pembelian aset untuk kedua kalinya.
+- Validasi berikutnya memakai sampel yang sudah disanitasi untuk format worksheet pendukung, penentuan retur yang kembali ke stok, selisih marketplace, dan dua catatan rekonsiliasi pengguna. Simpan laporan asli di luar repositori.
+
+### Audit penyelesaian Tahap 4
+
+Perbandingan, konsolidasi, grafik, pusat kualitas, dan ekspor bisnis memakai mesin yang sama dengan Ringkasan. Verifikasi otomatis meliputi periode kosong, ROAS gabungan, satu alokasi per biaya bersama, grafik dengan biaya iklan agregat, dan laba operasional sintetis setelah tambahan biaya Rp2.000.000. Status pengujian dan keterbatasan sumber asli tercatat dalam [laporan audit final](public/HASIL_FINAL_TAHAP_4.txt).

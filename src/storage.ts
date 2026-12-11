@@ -1,5 +1,5 @@
-import type { Store } from './model'
-export type State = { stores: Store[]; active: string }
+import type { Expense, Store } from './model'
+export type State = { stores: Store[]; active: string; sharedExpenses?: Expense[] }
 type StoredState = State & { revision?: number }
 let revision = 0
 const database = () => new Promise<IDBDatabase>((resolve, reject) => {
@@ -16,7 +16,7 @@ export async function load(): Promise<State> {
       request.onsuccess = () => {
         const stored = request.result as StoredState | undefined
         revision = stored?.revision ?? 0
-        resolve(stored ? { stores: stored.stores, active: stored.active } : { stores: [], active: '' })
+        resolve(stored ? { stores: stored.stores, active: stored.active, sharedExpenses: stored.sharedExpenses } : { stores: [], active: '' })
       }
       request.onerror = () => reject(request.error)
     })

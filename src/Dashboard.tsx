@@ -2,6 +2,8 @@ import { useState } from 'react'
 import { Activity, ArrowDownRight, ArrowUpRight, Banknote, CircleHelp, Megaphone, Package, Receipt, ShoppingBag, TrendingUp, Wallet } from 'lucide-react'
 import { Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import type { analyze } from './engine'
+import { salesTrend } from './businessAnalysis'
+import { ExpenseChart } from './BusinessViews'
 import { money, type Product } from './model'
 
 type Report = ReturnType<typeof analyze>
@@ -39,7 +41,9 @@ export function summary(r: Report): [string, string][] {
   const net = netDisplay(r)
   return [
     [r.shopee ? 'Omzet kotor' : 'Omzet bersih', money(r.revenue)], ['Pesanan', units(r.orders)],
-    ['Unit aktual tercatat', units(r.actualUnits)], ['Unit estimasi', units(r.estimatedUnits)],
+    ['Unit dipesan tercatat (pesanan aktif)', units(r.orderedUnits)], ['Unit dikembalikan tercatat', units(r.returnedUnits)],
+    ['Unit penjualan bersih aktual', units(r.actualUnits)], ['Unit penjualan bersih estimasi', units(r.estimatedUnits)],
+    ['Unit membebani HPP', `${units(r.hppUnits)}${r.estimatedUnits || r.unknownUnits ? ' · ESTIMASI' : ''}`],
     ['Refund tercatat', money(r.refund)], ['Potongan Shopee di luar refund', money(r.platformFees)],
     ['Persentase potongan Shopee', percent(r.feeRate)],
     ['Penghasilan bersih Shopee (dana cair)', amountOrMissing(r.shopee?.payout)],
@@ -144,16 +148,7 @@ export function Dashboard({ report, onTarget }: { report: Report; onTarget?: (va
     { name: report.shopee?.hppEstimated ? 'Total HPP (est.)' : 'Total HPP', value: money(report.hpp), help: 'Harga pokok penjualan', icon: Package },
     { name: 'Biaya operasional', value: report.expenseKnown ? money(report.expense) : '—', help: report.expenseKnown ? 'Pengeluaran tercatat' : 'Biaya operasional belum dicatat', icon: Activity },
   ]
-  const months = new Map<string, { date: string; revenue: number; profit: number; ads: number }>()
-  for (const day of report.daily) {
-    const date = day.date.slice(0, 7)
-    const month = months.get(date) ?? { date, revenue: 0, profit: 0, ads: 0 }
-    month.revenue += day.revenue
-    month.profit += day.profit
-    month.ads += day.ads
-    months.set(date, month)
-  }
-  const data = trend === 'daily' ? report.daily : [...months.values()]
+  const data = salesTrend(report, trend)
   const distribution = [
     { name: report.netStatus === 'complete' ? 'Keuntungan penjualan' : 'Keuntungan penjualan (sementara)', value: report.profit },
     { name: 'HPP', value: report.hpp },
@@ -185,19 +180,25 @@ export function Dashboard({ report, onTarget }: { report: Report; onTarget?: (va
     </section>
     <Notices report={report} />
     <div className="charts">
-      <section className="card panel"><div className="panel-heading"><div><h3>Tren penjualan</h3><p>{report.hasAggregateAds ? 'Omzet dan keuntungan sebelum biaya iklan agregat' : 'Omzet, keuntungan penjualan, dan biaya iklan'}</p></div><div className="segmented"><button className={trend === 'daily' ? 'current' : ''} onClick={() => setTrend('daily')}>Harian</button><button className={trend === 'monthly' ? 'current' : ''} onClick={() => setTrend('monthly')}>Bulanan</button></div></div>
+      <section className="card panel"><div className="panel-heading"><div><h3>Tren penjualan</h3><p>Omzet, keuntungan penjualan sebelum operasional, biaya iklan, dan margin. {report.netStatus === 'estimated' && 'Angka sementara.'} {!report.adCount && report.ads === 0 && 'Biaya iklan belum tersedia.'}</p></div><div className="segmented"><button className={trend === 'daily' ? 'current' : ''} onClick={() => setTrend('daily')}>Harian</button><button className={trend === 'monthly' ? 'current' : ''} onClick={() => setTrend('monthly')}>Bulanan</button></div></div>
         {data.length ? <><div className="chart"><ResponsiveContainer><AreaChart data={data} margin={{ top: 12, right: 10, bottom: 0, left: 5 }}>
           <defs><linearGradient id="revenue-fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#25ab83" stopOpacity={0.22}/><stop offset="100%" stopColor="#25ab83" stopOpacity={0.01}/></linearGradient></defs>
           <CartesianGrid stroke="#e7eeea" vertical={false} strokeDasharray="4 4" /><XAxis dataKey="date" tickFormatter={d => trend === 'daily' ? d.slice(5).split('-').reverse().join('/') : d} minTickGap={22} tickLine={false} axisLine={false} tick={{ fontSize: 11, fill: '#62766e' }}/><YAxis width={48} tickFormatter={compact} tickLine={false} axisLine={false} tick={{ fontSize: 11, fill: '#62766e' }}/>
-          <Tooltip formatter={value => money(Number(value))} /><Area type="monotone" name="Omzet" dataKey="revenue" stroke="#08795d" fill="url(#revenue-fill)" strokeWidth={2.4}/><Area type="monotone" name="Keuntungan" dataKey="profit" stroke="#63bea3" fill="transparent" strokeWidth={2}/><Area type="monotone" name="Iklan" dataKey="ads" stroke="#c08745" fill="transparent" strokeWidth={1.6}/>
-        </AreaChart></ResponsiveContainer></div><div className="legend horizontal"><span><i style={{ background: '#08795d' }}/>Omzet</span><span><i style={{ background: '#63bea3' }}/>Keuntungan</span><span><i style={{ background: '#c08745' }}/>Biaya iklan</span></div></> : <div className="chart-empty">Impor laporan untuk melihat tren.</div>}
+          <YAxis yAxisId="margin" orientation="right" width={44} tickFormatter={value => percent(Number(value))} tick={{ fontSize: 11, fill: '#62766e' }}/>
+          <Tooltip formatter={(value, name) => name === 'Margin penjualan' ? percent(Number(value)) : money(Number(value))} /><Area type="monotone" name="Omzet" dataKey="revenue" stroke="#08795d" fill="url(#revenue-fill)" strokeWidth={2.4}/><Area type="monotone" name="Keuntungan" dataKey="profit" stroke="#63bea3" fill="transparent" strokeWidth={2}/><Area type="monotone" name="Iklan" dataKey="ads" stroke="#c08745" fill="transparent" strokeWidth={1.6}/>
+          <Area yAxisId="margin" type="monotone" name="Margin penjualan" dataKey="margin" stroke="#5671ad" fill="transparent" strokeWidth={2} strokeDasharray="5 4"/>
+        </AreaChart></ResponsiveContainer></div><div className="legend horizontal"><span><i style={{ background: '#08795d' }}/>Omzet</span><span><i style={{ background: '#63bea3' }}/>Keuntungan</span><span><i style={{ background: '#c08745' }}/>Biaya iklan</span><span><i style={{ background: '#5671ad' }}/>Margin penjualan</span></div></> : <div className="chart-empty">Impor laporan untuk melihat tren.</div>}
+        {report.aggregateAds.length > 0 && <details className="trend-periods"><summary>Biaya iklan agregat per periode</summary>
+          <p className="muted">Biaya ditampilkan terpisah bila periode agregat melewati satu titik grafik. Pada titik tersebut, keuntungan dan margin juga dikosongkan.</p>
+          <div className="legend">{report.aggregateAds.map(row => <span key={row.from + row.to}>{row.from} – {row.to}<b>{money(row.spend)}{row.incomplete ? ' · sebagian' : ''}</b></span>)}</div>
+        </details>}
       </section>
       <section className="card panel"><div className="panel-heading"><div><h3>Distribusi omzet</h3><p>Komponen positif penjualan</p></div></div>
         {distribution.length ? <><div className="donut chart"><ResponsiveContainer><PieChart><Pie data={distribution} dataKey="value" innerRadius="67%" outerRadius="88%" paddingAngle={2} stroke="none">{distribution.map(d => <Cell key={d.name} fill={d.color}/>)}</Pie><Tooltip formatter={value => money(Number(value))}/></PieChart></ResponsiveContainer><div className="donut-label"><small>{report.shopee ? 'OMZET KOTOR' : 'OMZET BERSIH'}</small><b>Rp {compact(report.revenue)}</b></div></div>
         <div className="legend">{distribution.map(d => <span key={d.name}><i style={{ background: d.color }}/>{d.name}<b>{money(d.value)}</b></span>)}</div>{report.profit < 0 && <p className="muted">Rugi penjualan {money(Math.abs(report.profit))}.</p>}</> : <div className="chart-empty">Belum ada data omzet.</div>}
       </section>
     </div>
-    <div className="charts secondary"><section className="card panel"><h3>{report.netStatus === 'complete' ? 'Produk paling menguntungkan' : 'Keuntungan produk sementara'}</h3>{top.length ? <div className="chart"><ResponsiveContainer><BarChart data={top} layout="vertical" margin={{ left: 8, right: 12 }}><XAxis type="number" tickFormatter={compact} tick={{ fontSize: 11 }}/><YAxis type="category" dataKey="name" width={122} tick={{ fontSize: 11 }}/><Tooltip formatter={v => money(Number(v))}/><Bar name="Keuntungan" dataKey="profit" fill="#208e70" radius={[0, 5, 5, 0]} /></BarChart></ResponsiveContainer></div> : <p className="muted">Belum ada produk dengan keuntungan positif.</p>}</section>
+    <div className="charts secondary"><ExpenseChart expenses={report.expenseEntries}/><section className="card panel"><h3>{report.netStatus === 'complete' ? 'Produk paling menguntungkan' : 'Keuntungan produk sementara'}</h3>{top.length ? <div className="chart"><ResponsiveContainer><BarChart data={top} layout="vertical" margin={{ left: 8, right: 12 }}><XAxis type="number" tickFormatter={compact} tick={{ fontSize: 11 }}/><YAxis type="category" dataKey="name" width={122} tick={{ fontSize: 11 }}/><Tooltip formatter={v => money(Number(v))}/><Bar name="Keuntungan" dataKey="profit" fill="#208e70" radius={[0, 5, 5, 0]} /></BarChart></ResponsiveContainer></div> : <p className="muted">Belum ada produk dengan keuntungan positif.</p>}</section>
     </div>
   </>
 }

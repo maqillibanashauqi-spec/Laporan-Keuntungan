@@ -43,14 +43,25 @@ export function selectAds(rows: Ad[], from: string | undefined, to: string | und
 
 export function matchOrderLines(skuRows: ShopeeRow[], orders: Order[]) {
   const text = (value?: string) => value?.trim().toLowerCase()
-  const matches = skuRows.map(sku => orders.filter(order =>
-    sku.shopee.productId && order.productId
-      ? sku.shopee.productId === order.productId
-      : Boolean(text(sku.shopee.name) && text(sku.shopee.name) === text(order.name)),
-  ))
-  if (skuRows.length === 1 && orders.length === 1 && (!skuRows[0].shopee.productId || !orders[0].productId || skuRows[0].shopee.productId === orders[0].productId)) return [orders]
-  // A line matched by several SKU rows cannot provide units to any one of them safely.
+  const keys = ['lineId', 'productId', 'variationId', 'sku'] as const
+  const matches = skuRows.map(({ shopee }) => {
+    const candidates = orders.flatMap(order => {
+      const orderKey = (key: typeof keys[number]) => key === 'lineId' && order.lineId?.startsWith('["{') ? undefined : order[key]
+      if (keys.some(key => shopee[key] && orderKey(key) && shopee[key] !== orderKey(key))) return []
+      if (shopee.variation && order.variation && text(shopee.variation) !== text(order.variation)) return []
+      const score = keys.reduce((total, key, i) => total + (shopee[key] && shopee[key] === orderKey(key) ? 2 ** (4 - i) : 0), 0)
+      const nameMatch = text(shopee.name) && text(shopee.name) === text(order.name)
+      const variationMatch = text(shopee.variation) && text(shopee.variation) === text(order.variation)
+      const singleWithoutName = skuRows.length === 1 && orders.length === 1 && (!text(shopee.name) || !text(order.name))
+      if (!score && !nameMatch && !singleWithoutName) return []
+      return [{ order, score: score + Number(Boolean(variationMatch)) }]
+    })
+    const best = Math.max(...candidates.map(row => row.score))
+    return candidates.filter(row => row.score === best).map(row => row.order)
+  })
+  // Overlapping candidates remain unresolved until the reports supply a unique identity.
   return matches.map(lines => lines.filter(line => matches.filter(candidates => candidates.includes(line)).length === 1))
+
 }
 
 export function adjustmentTotals(store: Store, income: ShopeeRow[], within: (date: string) => boolean) {
@@ -90,6 +101,7 @@ export function feeCategory(name: string) {
     [/administrasi|admin fee|biaya admin/i, 'Biaya administrasi'],
     [/proses.*pesanan|order processing/i, 'Biaya proses pesanan'],
     [/affiliate|afiliasi/i, 'Komisi affiliate'],
+    [/diskon.*(?:seller|penjual)|(?:seller|penjual).*diskon|seller.*(?:discount|voucher)|voucher.*(?:seller|penjual)/i, 'Diskon seller'],
     [/refund|pengembalian dana/i, 'Refund'],
     [/isi saldo otomatis|auto.?top.?up/i, 'Saldo iklan otomatis'],
     [/biaya transaksi|transaction fee/i, 'Biaya transaksi'],

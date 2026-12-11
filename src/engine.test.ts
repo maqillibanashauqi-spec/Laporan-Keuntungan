@@ -30,6 +30,7 @@ describe('rekonsiliasi keuntungan', () => {
     const store = sample()
     store.income[0].refund = 9000
     store.orders[0].returned = 1
+    store.orders[0].restocked = 1
     store.orders.push({ ...store.orders[1], order: 'B', status: 'Dibatalkan' })
     const result = analyze(store)
     expect(result).toMatchObject({ revenue: 21000, units: 2, hpp: 7500, orders: 1 })

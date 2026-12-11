@@ -153,13 +153,14 @@ it('menjaga Adjustment terpisah, mencegah tumpang tindih, dan memulihkan backup 
 
 it('mencocokkan kuantitas aktual dan retur dari orders tanpa membaca data pembeli', async () => {
   const { store, orderHeader } = await fixture()
-  const row = ['SYN-35', 'Selesai', 'Pengembalian', '2026-11-06', 'PARENT', 'Produk 0006', 'VARIANT', 'Hijau', 90000, 80000, 4, 1, 320000, '2026-11-07', 'SYNTHETIC-PRIVATE']
-  const file = xlsxFile(workbook([['orders', [[...orderHeader, 'Alamat Pembeli'], row]]]), ordersFilename)
+  const row = ['SYN-35', 'Selesai', 'Pengembalian', '2026-11-06', 'PARENT', 'Produk 0006', 'VARIANT', 'Hijau', 90000, 80000, 4, 1, 320000, '2026-11-07', '0001', 'SYNTHETIC-PRIVATE']
+  const file = xlsxFile(workbook([['orders', [[...orderHeader, 'ID Produk', 'Alamat Pembeli'], row]]]), ordersFilename)
   const result = parseShopee(await readReport(file), ordersFilename)!
   expect(result.result.rows).toMatchObject([{ sku: 'VARIANT', parentSku: 'PARENT', quantity: 4, returned: 1, completedAt: '2026-11-07' }])
   expect(JSON.stringify(result.result)).not.toContain('SYNTHETIC-PRIVATE')
   const report = analyze({ ...store, orders: result.result.rows as Order[] })
-  expect(report).toMatchObject({ units: 3, hpp: 111000 })
+  expect(report).toMatchObject({ orderedUnits: 4, returnedUnits: 1, units: 3, hppUnits: 4, hpp: 148000 })
+  expect(report.warnings).toContain('Status masuk kembali ke stok belum tersedia. HPP tetap dibebankan untuk unit retur terkait.')
 })
 
 it('mempertahankan sen iklan tanpa Product ID dan mengecualikan file agregat tumpang tindih', async () => {
@@ -241,4 +242,12 @@ it('menampilkan metrik benchmark Ringkasan sebagai estimasi dengan 722 unit dan 
   expect(explicitZero.compensationKnown).toBe(true)
   expect(Object.fromEntries(summary(explicitZero))['Kompensasi tercatat']).toMatch(/Rp\s0/)
   expect(netDisplay(explicitZero).label).toBe('Laba bersih (estimasi)')
+
+  store.expenses = [
+    { id: 'biaya-operasional', date: '2026-11-10', name: 'Operasional uji', amount: 2000000, classification: 'operating' },
+    { id: 'biaya-hpp', date: '2026-11-10', name: 'Biaya sudah di HPP', amount: 240000, classification: 'hpp' },
+  ]
+  const withExpenses = analyze(store)
+  expect(withExpenses).toMatchObject({ expense: 2000000, netStatus: 'estimated', profitLoss: { operatingProfit: 6581204 } })
+  expect(withExpenses.profitLoss.operatingProfit).toBe(report.profit - 2000000)
 })

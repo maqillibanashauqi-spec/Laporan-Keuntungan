@@ -160,6 +160,8 @@ function parseAds(sheet: Sheet, header: number, period: { from: string; to: stri
   const status = col('Status')
   const type = col('Jenis Iklan')
   const product = col('Kode Produk')
+  const sku = col('SKU', 'SKU Produk', 'Nomor Referensi SKU')
+  const variationId = col('ID Variasi', 'Variation ID')
   const spend = col('Biaya')
   const attributed = col('Omzet Penjualan')
   const direct = col('Penjualan Langsung (GMV Langsung)')
@@ -169,7 +171,7 @@ function parseAds(sheet: Sheet, header: number, period: { from: string; to: stri
     if (!adName) throw new Error('Nama Iklan kosong.')
     const cost = amount(row[spend], 'intl')
     return {
-      name: adName, productId: valueOf(row, product), adStatus: valueOf(row, status), adType: valueOf(row, type),
+      name: adName, productId: valueOf(row, product), sku: valueOf(row, sku), variationId: valueOf(row, variationId), adStatus: valueOf(row, status), adType: valueOf(row, type),
       date: period.from, periodEnd: period.to, spend: cost ?? 0, spendMissing: cost === undefined || undefined,
       attributed: amount(row[attributed], 'intl'), directGmv: amount(row[direct], 'intl'),
       adMetrics: Object.fromEntries(metrics.flatMap(([key, i]) => {
@@ -188,8 +190,11 @@ function parseAds(sheet: Sheet, header: number, period: { from: string; to: stri
   return parsed
 }
 function readAdjustment(sheet: Sheet | undefined, period: NativeResult['period'], notes: string[]) {
-  if (!sheet) return []
-  const amountNames = ['Jumlah Penyesuaian', 'Total Penyesuaian', 'Nilai Penyesuaian', 'Adjustment Amount', 'Jumlah Kompensasi', 'Jumlah Penyesuaian (IDR)', 'Nilai Penyesuaian (IDR)', 'Jumlah Penyesuaian Dana', 'Nilai Adjustment']
+  if (!sheet) {
+    notes.push('Worksheet Adjustment belum tersedia. Kompensasi dan penyesuaian belum dapat diverifikasi.')
+    return []
+  }
+  const amountNames = ['Jumlah Penyesuaian', 'Total Penyesuaian', 'Nilai Penyesuaian', 'Adjustment Amount', 'Jumlah Kompensasi', 'Nilai Kompensasi', 'Compensation Amount', 'Jumlah Penyesuaian (IDR)', 'Nilai Penyesuaian (IDR)', 'Jumlah Penyesuaian Dana', 'Nilai Adjustment']
   const candidate = sheet.rows.findIndex((row, i) => i < 50 && column(row, ...amountNames) >= 0)
   const header = candidate < 0 ? 12 : candidate
   const titles = sheet.rows[header] ?? []
@@ -203,12 +208,20 @@ function readAdjustment(sheet: Sheet | undefined, period: NativeResult['period']
     notes.push('Kolom nominal Adjustment pada baris 13 belum dikenali. Penyesuaian belum dimasukkan.')
     return []
   }
-  const parsed = parseRows<Adjustment>(sheet, header, row => ({
-    amount: xlsxMoney(row[value], true)!, name: valueOf(row, description) ?? (value === compensationColumn ? 'Kompensasi' : 'Penyesuaian'),
-    date: missing(row[timestamp]) ? undefined : date(row[timestamp]),
-    order: valueOf(row, order), reference: valueOf(row, reference), periodStart: period?.from, periodEnd: period?.to,
-  }))
+  const parsed = parseRows<Adjustment>(sheet, header, row => {
+    const label = valueOf(row, description)
+    const name = value === compensationColumn && !/kompensasi|compensation/i.test(label ?? '')
+      ? ['Kompensasi', label].filter(Boolean).join(' · ') : label ?? 'Penyesuaian'
+    return {
+      amount: xlsxMoney(row[value], true)!, name,
+      date: missing(row[timestamp]) ? undefined : date(row[timestamp]),
+      order: valueOf(row, order), reference: valueOf(row, reference), periodStart: period?.from, periodEnd: period?.to,
+    }
+  })
   notes.push(...parsed.errors.filter(message => message !== 'Laporan kosong.').map(message => `Adjustment · ${message}`))
+  if (parsed.rows.some(row => !row.date && (!row.periodStart || !row.periodEnd))) {
+    notes.push('Sebagian baris Adjustment tidak memiliki tanggal atau periode laporan sehingga belum dapat dimasukkan ke periode analisis.')
+  }
   return parsed.rows
 }
 function readSummary(sheet: Sheet | undefined, period: NativeResult['period'], notes: string[]) {
@@ -249,6 +262,9 @@ export function parseShopee(sheets: Sheet[], filename: string): NativeResult | u
       if (result.rows.length && !result.rows.some(row => row.shopee?.level === 'Order')) result.errors.push('Laporan Penghasilan tidak memiliki baris Order.')
       const adjustments = readAdjustment(find('Adjustment'), period, notes)
       const checks = readSummary(find('Summary'), period, notes)
+      for (const name of ['Seller Fee', 'Shipping Fee Discrepancy']) {
+        if (find(name)) notes.push(`Worksheet ${name} terdeteksi. Nominalnya belum diverifikasi terhadap dana cair dan tidak dibukukan ulang.`)
+      }
       return { kind: 'income', sheet: income.name, header: Math.max(0, header), result, period, options: { adjustments, checks, importNotes: notes }, notes }
     }
   }

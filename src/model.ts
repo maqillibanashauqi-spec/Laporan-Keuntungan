@@ -14,7 +14,7 @@ export type Adjustment = { date?: string; order?: string; reference?: string; na
 export type IncomeCheck = { periodStart: string; periodEnd: string; gross?: number; payout?: number }
 export type ShopeeOptions = { adjustments?: Adjustment[]; checks?: IncomeCheck[]; estimateUnits?: boolean; includeAdjustments?: boolean; importNotes?: string[] }
 export type ReportImport = { filename: string; rows: number; from?: string; to?: string }
-export type Store = { id: string; name: string; orders: Order[]; income: Income[]; ads: Ad[]; costs: Cost[]; expenses: Expense[]; shopee?: ShopeeOptions; targetProfitPerUnit?: number; reportImports?: Partial<Record<Kind, ReportImport[]>> }
+export type Store = { id: string; name: string; orders: Order[]; income: Income[]; ads: Ad[]; costs: Cost[]; expenses: Expense[]; shopee?: ShopeeOptions; targetProfitPerUnit?: number; adMappings?: Record<string, string>; reportImports?: Partial<Record<Kind, ReportImport[]>> }
 export const newStore = (name: string): Store => ({ id: crypto.randomUUID(), name, orders: [], income: [], ads: [], costs: [], expenses: [] })
 export const identity = (p: Product) => JSON.stringify([p.productId || '', p.sku || '', p.variationId || ''])
 export const hasIdentity = (p: Product) => Boolean(p.productId || p.sku || p.variationId)

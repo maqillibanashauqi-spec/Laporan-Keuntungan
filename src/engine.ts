@@ -1,11 +1,11 @@
 import { resolveCost, costCatalog } from './costs'
-import { evaluateAds } from './adMetrics'
+import { adPerformance, evaluateAds, profitPlanning } from './adMetrics'
 import { adjustmentTotals, adsBalanceOf, feeCategory, grossOf, isShopeeIncome, matchOrderLines, payoutOf, reportDate, selectAds } from './shopeeFinance'
 import { hasIdentity, identity, type Ad, type Product, type Store } from './model'
 type ResultStatus = 'unavailable' | 'estimated' | 'complete'
 type Range = { from?: string; to?: string; basis?: 'order' | 'settlement' }
-type Totals = { revenue: number; fees: number; ads: number; hpp: number; units: number; attributed: number; directAds: number; estimatedAds: number }
-const zero = (): Totals => ({ revenue: 0, fees: 0, ads: 0, hpp: 0, units: 0, attributed: 0, directAds: 0, estimatedAds: 0 })
+type Totals = { embeddedRefund: number; refund: number; revenue: number; fees: number; ads: number; hpp: number; units: number; attributed: number; directAds: number; estimatedAds: number }
+const zero = (): Totals => ({ embeddedRefund: 0, refund: 0, revenue: 0, fees: 0, ads: 0, hpp: 0, units: 0, attributed: 0, directAds: 0, estimatedAds: 0 })
 const totalKeys = Object.keys(zero()) as (keyof Totals)[]
 const add = (target: Totals, row: Totals) => {
   for (const key of totalKeys) target[key] += row[key]
@@ -56,9 +56,13 @@ const matches = (p: Product, candidate: Product) => {
   const keys = ['productId', 'sku', 'variationId'] as const
   return keys.some(key => p[key] && p[key] === candidate[key]) && keys.every(key => !p[key] || !candidate[key] || p[key] === candidate[key])
 }
+const adMappingKey = (ad: Ad) => hasIdentity(ad)
+  ? identity(ad)
+  : JSON.stringify([ad.name ?? '', ad.adType ?? ''])
+
 function reconcileAdTotals(ads: Ad[], markIncomplete: (message: string) => void, warnings: Set<string>) {
   const reconciled: Ad[] = []
-  for (const rows of groupBy(ads, ad => ad.date).values()) {
+  for (const rows of groupBy(ads, ad => JSON.stringify([ad.date, ad.periodEnd])).values()) {
     const totals = rows.filter(ad => !hasIdentity(ad) && /^(?:total(?: (?:iklan|toko|ads|spend|keseluruhan))?|jumlah keseluruhan|grand total)$/i.test(ad.name?.trim() ?? ''))
     if (!totals.length) {
       reconciled.push(...rows)
@@ -75,10 +79,17 @@ function reconcileAdTotals(ads: Ad[], markIncomplete: (message: string) => void,
       warnings.add('Baris total iklan harian dikurangi biaya detail pada tanggal yang sama sebelum dialokasikan.')
       if (total.spend < detailSpend) markIncomplete(`Biaya detail iklan untuk ${total.date} melampaui baris total. Periksa cakupan laporan.`)
     }
+    const remainder = (value: number | undefined, values: (number | undefined)[]) =>
+      value === undefined || values.some(n => n === undefined) ? undefined : Math.max(0, value - values.reduce<number>((sum, n) => sum + n!, 0))
     reconciled.push(...details, {
       ...total,
       spend: details.length ? Math.max(0, total.spend - detailSpend) : total.spend,
       attributed: total.attributed === undefined ? undefined : details.length ? Math.max(0, total.attributed - detailAttributed) : total.attributed,
+      directGmv: remainder(total.directGmv, details.map(ad => ad.directGmv)),
+      adMetrics: Object.fromEntries(Object.entries(total.adMetrics ?? {}).flatMap(([key, value]) => {
+        const residual = remainder(value, details.map(ad => ad.adMetrics?.[key]))
+        return residual === undefined ? [] : [[key, residual]]
+      })),
     })
   }
   return reconciled
@@ -149,6 +160,7 @@ export function analyze(store: Store, range: Range = {}) {
   let estimatedUnits = 0
   let unknownUnits = false
   const feeBreakdown = new Map<string, number>()
+  const incomeDates = new Set(ledger.map(row => row.date))
   for (const row of ledger) {
     for (const [key, value] of Object.entries(row.shopee.components)) {
       const name = key.replace(/^\d+ · /, '')
@@ -161,6 +173,8 @@ export function analyze(store: Store, range: Range = {}) {
     }
   }
   let nativeHppEstimated = false
+  let estimatedProductAllocation = false
+  const orderSkuChecks = { groups: 0, grossDifference: 0, payoutDifference: 0, refundDifference: 0, autoAdsDifference: 0 }
   for (const [id, orderRows] of nativeByOrder) {
     const included = orderRows.filter(row => scope(reportDate(row, onSettlement)))
     if (!included.length) continue
@@ -168,7 +182,8 @@ export function analyze(store: Store, range: Range = {}) {
     const sku = skuByOrder.get(id) ?? []
     const actual = (ordersById.get(id) ?? []).filter(row => !/batal|cancel/i.test(row.status ?? ''))
     const actualMatches = matchOrderLines(sku, actual)
-    if (actual.some(line => line.returnStatus && !/^(tidak ada|none|no return|-)$/i.test(line.returnStatus.trim()) && line.returned === undefined)) {
+    const missingReturns = actual.some(line => line.returnStatus && !/^(tidak ada|none|no return|-)$/i.test(line.returnStatus.trim()) && line.returned === undefined)
+    if (missingReturns) {
       markIncomplete('Pesanan dengan status pengembalian belum memiliki jumlah retur. HPP yang memakai jumlah awal masih estimasi.')
       nativeHppEstimated = true
     }
@@ -181,23 +196,39 @@ export function analyze(store: Store, range: Range = {}) {
         const product = { productId: row.shopee.productId, name: row.shopee.name, sku: matched.length === 1 ? matched[0].sku : undefined, variationId: matched.length === 1 ? matched[0].variationId : undefined, variation: matched.length === 1 ? matched[0].variation : undefined }
         const quantity = matched.length && matched.every(line => line.quantity !== undefined)
           ? matched.reduce((sum, line) => sum + Math.max(0, line.quantity! - (line.returned ?? 0)), 0) : undefined
-        return { product, quantity, estimate: quantity === undefined && store.shopee?.estimateUnits, gross: row.shopee.gross, payout: row.shopee.payout, autoAds: row.autoAds ?? 0 }
+        return { product, quantity, refund: row.refund ?? 0, estimate: quantity === undefined && store.shopee?.estimateUnits, gross: row.shopee.gross, payout: row.shopee.payout, autoAds: row.autoAds ?? 0 }
       }) : (actual.length ? actual : [undefined]).map(row => ({
         product: { productId: row?.productId, sku: row?.sku, variationId: row?.variationId, name: row?.name ?? 'Produk tanpa rincian Sku', variation: row?.variation },
         quantity: row?.quantity === undefined ? undefined : Math.max(0, row.quantity - (row.returned ?? 0)),
-        estimate: false, gross: row?.revenue ?? 0, payout: 0, autoAds: 0,
+        refund: 0, estimate: false, gross: row?.revenue ?? 0, payout: 0, autoAds: 0,
       }))
       const gross = grossOf(dayOrders)
       const payout = payoutOf(dayOrders)
       const balance = credits * adsBalanceOf(dayOrders)
+      const signedRefund = dayOrders.reduce((sum, row) => sum + (row.refund ?? 0), 0)
+      const orderRefund = Math.abs(signedRefund)
+      const refundDetails = lines.map(line => (signedRefund > 0 ? 1 : -1) * line.refund)
+      if (details.length) {
+        const differences = {
+          grossDifference: gross - grossOf(details), payoutDifference: payout - payoutOf(details),
+          refundDifference: orderRefund - refundDetails.reduce((sum, amount) => sum + amount, 0),
+          autoAdsDifference: balance - credits * adsBalanceOf(details),
+        }
+        if (Object.values(differences).some(Boolean)) orderSkuChecks.groups++
+        for (const key of Object.keys(differences) as (keyof typeof differences)[]) orderSkuChecks[key] += differences[key]
+      }
       const weights = lines.map(line => Math.max(0, line.gross))
       const split = (value: number, base: number[]) => {
         const remainder = value - base.reduce((sum, n) => sum + n, 0)
-        if (remainder && lines.length > 1) warnings.add('Selisih Order dan Sku dibagi menurut omzet baris. Rincian produk adalah estimasi.')
+        if (remainder && lines.length > 1) {
+          estimatedProductAllocation = true
+          warnings.add('Selisih Order dan Sku dibagi menurut omzet baris. Rincian produk adalah estimasi.')
+        }
         const shares = allocate(remainder, weights)
         return base.map((n, i) => n + shares[i])
       }
       const revenue = split(gross, lines.map(line => line.gross))
+      const refunds = split(orderRefund, refundDetails)
       const proceeds = split(payout, lines.map(line => line.payout))
       const topups = split(balance, lines.map(line => credits * line.autoAds))
       // Without an ad export the top-up is already embedded in payout. Show it once as known spend.
@@ -218,6 +249,8 @@ export function analyze(store: Store, range: Range = {}) {
           nativeHppEstimated ||= Boolean(line.estimate) || line.quantity === undefined || (row.units > 0 && cost === undefined)
           row.hpp = row.units * (cost ?? 0)
         }
+        row.refund = refunds[i]
+        row.embeddedRefund = refunds[i]
         row.revenue = revenue[i]
         row.fees = revenue[i] - proceeds[i] - (creditBalance ? topups[i] : knownShares[i])
         row.ads = knownShares[i]
@@ -225,7 +258,7 @@ export function analyze(store: Store, range: Range = {}) {
         if (day === firstDate) {
           saved.actualUnits += line.estimate ? 0 : row.units
           saved.estimatedUnits += line.estimate ? row.units : 0
-          saved.unitIncomplete ||= !line.estimate && line.quantity === undefined
+          saved.unitIncomplete ||= (!line.estimate && line.quantity === undefined) || missingReturns
           saved.costIncomplete ||= row.units > 0 && cost === undefined
         }
         add(getDay(day), row)
@@ -235,7 +268,7 @@ export function analyze(store: Store, range: Range = {}) {
   }
   const summaryChecks = (store.shopee?.checks ?? []).flatMap(check => {
     const rows = nativeOrders.filter(row => row.date >= check.periodStart && row.date <= check.periodEnd)
-    if (!rows.length) return []
+    if (!rows.some(row => scope(reportDate(row, onSettlement)))) return []
     const gross = grossOf(rows)
     const payout = payoutOf(rows)
     const grossDifference = check.gross === undefined ? undefined : gross - check.gross
@@ -264,6 +297,7 @@ export function analyze(store: Store, range: Range = {}) {
       unmatched.push(`Pesanan tanpa pencairan ${id}`)
       markIncomplete('Pesanan tanpa pencairan memakai omzet pesanan, dengan potongan aktual belum tersedia.')
     }
+    included.forEach(row => incomeDates.add(row.date))
     if (range.basis !== 'settlement' && included.some(r => !scope(r.date))) warnings.add('Basis pesanan mencakup pencairan di luar filter tanggal pesanan.')
     const retained = sellable.length ? sellable : lines
     const weights = retained.map(r => sellable.length ? Math.max(0, r.revenue) : 0)
@@ -289,7 +323,8 @@ export function analyze(store: Store, range: Range = {}) {
         const hasRefund = allocations.some(a => a.refund[index] > 0)
         const markedReturn = /retur|refund|pengembalian/i.test(line.status ?? '') || (line.returned ?? 0) > 0
         if ((markedReturn || hasRefund) && line.returned === undefined) markIncomplete('Unit retur tidak diketahui. HPP menggunakan unit awal pada baris terkait.')
-        if (markedReturn && !included.some(r => r.refund !== undefined)) markIncomplete('Nominal refund untuk pesanan retur belum tersedia di laporan Penghasilan.')
+        const missingRefund = markedReturn && !included.some(r => r.refund !== undefined)
+        if (missingRefund) markIncomplete('Nominal refund untuk pesanan retur belum tersedia di laporan Penghasilan.')
         row.units = Math.max(0, (line.quantity ?? 0) - (line.returned ?? 0))
         if (line.quantity === undefined) unknownUnits = true
         else actualUnits += row.units
@@ -297,6 +332,7 @@ export function analyze(store: Store, range: Range = {}) {
         row.hpp = row.units * (cost ?? 0)
         const saved = addProduct(key, product, row, cost)
         saved.actualUnits += row.units
+        saved.feesIncomplete ||= missingRefund
         saved.unitIncomplete ||= line.quantity === undefined || ((hasRefund || markedReturn) && line.returned === undefined)
         saved.costIncomplete ||= row.units > 0 && cost === undefined
         add(getDay(date!), row)
@@ -308,7 +344,8 @@ export function analyze(store: Store, range: Range = {}) {
       for (const a of allocations) {
         const row = zero()
         row.fees = a.fees[index]
-        row.revenue = -a.refund[index]
+        row.refund = a.refund[index]
+        row.revenue = -row.refund
         addProduct(key, product, row, cost)
         add(getDay(range.basis === 'settlement' ? a.row.date : date!), row)
       }
@@ -320,10 +357,12 @@ export function analyze(store: Store, range: Range = {}) {
     }
   }
   for (const row of eligible.filter(r => !ordersById.has(r.order))) {
+    incomeDates.add(row.date)
     unmatched.push(`Penghasilan tanpa pesanan ${row.order}`)
     const values = zero()
     values.fees = row.fees
-    values.revenue = -(row.refund ?? 0)
+    values.refund = row.refund ?? 0
+    values.revenue = -values.refund
     addProduct('unmatched-income', { name: 'Penghasilan tanpa pesanan' }, values)
     add(getDay(row.date), values)
     if (!ads.length) {
@@ -340,37 +379,55 @@ export function analyze(store: Store, range: Range = {}) {
   if (hasAggregateAds) warnings.add('CSV iklan berisi total periode. Keuntungan pada grafik belum dikurangi biaya iklan agregat; biaya itu sudah masuk total dan analisis produk.')
   const salesProducts = [...products.values()].filter(hasIdentity)
   const salesKeys = new Set(salesProducts.map(row => row.key))
-  let sharedReportedSpend = 0
+  const adRowsByProduct = new Map<string, Ad[]>()
+  const manualMappings = new Set<string>()
+  const mappingOptions = new Map<string, { key: string; label: string; spend: number; target?: string }>()
+  const salesByKey = new Map(salesProducts.map(p => [p.key, p]))
+  const recordAd = (key: string, ad: Ad) => {
+    const rows = adRowsByProduct.get(key)
+    if (rows) rows.push(ad)
+    else adRowsByProduct.set(key, [ad])
+  }
   for (const ad of scopedAds) {
     const candidates = salesProducts.filter(p => matches(ad, p))
     const exact = candidates.find(p => p.key === identity(ad))
-    const product = exact ?? (candidates.length === 1 ? candidates[0] : undefined)
+    const automatic = exact ?? (candidates.length === 1 ? candidates[0] : undefined)
+    const alias = adMappingKey(ad)
+    const target = store.adMappings?.[alias]
+    const mappable = Boolean(target) || !automatic && (hasIdentity(ad) || Boolean(ad.name && !/^(?:total|grand total|jumlah keseluruhan)\b/i.test(ad.name)))
+    const product = target ? salesByKey.get(target) : automatic
+    if (mappable) {
+      const label = [ad.name, ad.productId, ad.sku, ad.variationId].filter(Boolean).join(' · ')
+      mappingOptions.set(alias, { key: alias, label, spend: (mappingOptions.get(alias)?.spend ?? 0) + ad.spend, target })
+      if (product) manualMappings.add(product.key)
+    }
     const row = zero()
     row.ads = ad.spend
     row.attributed = ad.attributed ?? 0
     attributedKnown ||= ad.attributed !== undefined
-    missingAttribution ||= ad.spend > 0 && ad.attributed === undefined
+    missingAttribution ||= ad.attributed === undefined
     if (!ad.periodEnd) add(getDay(ad.date), row)
-    if (product || hasIdentity(ad)) {
+    if (product || hasIdentity(ad) || mappable && Boolean(ad.adType || ad.periodEnd && ad.adMetrics)) {
       row.directAds = product ? ad.spend : 0
-      const key = product?.key ?? `ad:${identity(ad)}`
+      const key = product?.key ?? `ad:${alias}`
+      recordAd(key, ad)
       const { productId, sku, variationId, name, variation } = ad
       addProduct(key, { productId, sku, variationId, name, variation }, row)
       const adProduct = products.get(key)!
       if (ad.attributed !== undefined) adProduct.attributedKnown = true
       adProduct.attributionIncomplete ||= Boolean(ad.spendMissing || (ad.spend > 0 && ad.attributed === undefined))
       if (!product) {
-        unmatched.push(`Iklan tanpa produk penjualan ${ad.productId || ad.sku || ad.variationId}`)
+        unmatched.push(`Iklan tanpa produk penjualan ${ad.productId || ad.sku || ad.variationId || ad.name}`)
         warnings.add('Sebagian iklan tidak dapat dicocokkan ke produk penjualan.')
       }
     } else {
       shared += ad.spend
-      sharedReportedSpend += ad.spend
+      recordAd('shared-ads', ad)
       addProduct('shared-ads', { name: 'Iklan tingkat toko' }, { ...zero(), attributed: row.attributed })
       if (ad.attributed !== undefined) products.get('shared-ads')!.attributedKnown = true
     }
   }
-  if (missingAttribution) warnings.add('Sebagian biaya iklan tidak memiliki pendapatan teratribusi. ROAS iklan dapat menjadi estimasi.')
+  if (missingAttribution) warnings.add('Sebagian biaya iklan tidak memiliki pendapatan teratribusi. ROAS agregat disembunyikan sampai omzet teratribusi lengkap.')
   if (shared) {
     const recipients = salesProducts.filter(p => p.revenue > 0)
     if (recipients.length) {
@@ -382,14 +439,27 @@ export function analyze(store: Store, range: Range = {}) {
     }
   }
   const transactionDates = [...saleDates].sort()
-  const comparablePeriods = Boolean(transactionDates.length && adDates.length && transactionDates[0] === adDates[0] && transactionDates.at(-1) === adDates.at(-1))
+  const importedIncome = store.reportImports?.income?.filter(entry => entry.from && entry.to &&
+    (!range.from || entry.to >= range.from) && (!range.to || entry.from <= range.to)) ?? []
+  const observedIncome = [...incomeDates].sort()
+  const importedStart = importedIncome.map(entry => entry.from!).sort()[0]
+  const importedEnd = importedIncome.map(entry => entry.to!).sort().at(-1)
+  const incomeStart = importedStart && range.from && importedStart < range.from ? range.from : importedStart ?? observedIncome[0]
+  const incomeEnd = importedEnd && range.to && importedEnd > range.to ? range.to : importedEnd ?? observedIncome.at(-1)
+  const dailyAdDates = new Set(scopedAds.filter(ad => !ad.periodEnd).map(ad => ad.date))
+  const adPeriods = [...new Map(scopedAds.filter(ad => ad.periodEnd)
+    .map(ad => [JSON.stringify([ad.date, ad.periodEnd]), ad])).values()]
+  const comparablePeriods = Boolean(transactionDates.length && adDates.length &&
+    incomeStart === adDates[0] && incomeEnd === adDates.at(-1) &&
+    transactionDates.every(date => dailyAdDates.has(date) || adPeriods.some(ad => ad.date <= date && date <= ad.periodEnd!)))
   if (transactionDates.length && adDates.length && !comparablePeriods) {
-    markIncomplete('Cakupan penjualan dan iklan berbeda. ROAS toko adalah estimasi lintas periode.')
+    markIncomplete('Cakupan Penghasilan, penjualan, dan iklan berbeda. ROAS toko adalah estimasi lintas periode.')
   }
   const totals = zero()
   for (const p of products.values()) add(totals, p)
   const expenses = store.expenses.filter(r => scope(r.date))
-  if (!expenses.length) markIncomplete('Biaya operasional periode ini belum dicatat. Jika tidak ada biaya, catat Rp 0 untuk periode ini.')
+  const expenseKnown = expenses.length > 0
+  if (!expenseKnown) markIncomplete('Biaya operasional periode ini belum dicatat. Jika tidak ada biaya, catat Rp 0 untuk periode ini.')
   const expense = expenses.reduce((sum, r) => sum + r.amount, 0)
   const hasSalesData = activeOrders.size > 0 || totals.revenue !== 0 || totals.fees !== 0
   for (const note of store.shopee?.importNotes ?? []) {
@@ -397,19 +467,39 @@ export function analyze(store: Store, range: Range = {}) {
     else warnings.add(note)
   }
   const adjustments = adjustmentTotals(store, nativeIncome, scope)
+  const completeSummaryChecks = summaryChecks.filter(check => check.grossDifference !== undefined && check.payoutDifference !== undefined)
+  if (ledger.some(row => !completeSummaryChecks.some(check => row.date >= check.periodStart && row.date <= check.periodEnd))) {
+    markIncomplete('Omzet dan dana cair belum sepenuhnya dapat diperiksa terhadap worksheet Summary.')
+  }
+  if (ledger.length && !adjustments.adjustmentKnown) markIncomplete('Belum ada nominal Adjustment yang dapat diverifikasi untuk periode ini.')
   if (adjustments.pendingAdjustment) markIncomplete('Adjustment yang belum dikonfirmasi ditampilkan terpisah dari laba bersih.')
   if (adjustments.possibleOverlap) warnings.add('Adjustment yang terkait nomor pesanan atau pengajuan Penghasilan dikeluarkan dari laba untuk menghindari hitung ganda.')
   const storeMetrics = metrics(totals)
+  const expenseWeights = salesProducts.map(p => Math.max(0, p.revenue))
+  const expenseShares = expenseWeights.some(Boolean) ? allocate(expense, expenseWeights) : []
+  const expenseAllocation = new Map(salesProducts.map((p, i) => [p.key, expenseShares[i] ?? 0]))
+  const adScopeComplete = comparablePeriods && scopedAds.every(ad => !ad.spendMissing) &&
+    ![...incomplete].some(note => /filter memotong|tumpang tindih|total iklan|biaya detail/i.test(note))
+  const unmappedAds = [...products.values()].some(p => p.key.startsWith('ad:') && p.ads > 0)
+  if (unmappedAds) markIncomplete('Ada biaya iklan yang belum dapat direkonsiliasi ke produk. Total biaya tetap tercakup.')
   const productResults = [...products.values()].map(p => {
     const isProduct = salesKeys.has(p.key)
-    const unmatchedAd = p.key.startsWith('ad:')
     const dataIncomplete = !isProduct || Boolean(p.unitIncomplete || p.costIncomplete || p.feesIncomplete) || p.cost === undefined || p.units === 0
     const financial = metrics(p)
     const source = resolveCost(p, store.costs)
+    const performance = adPerformance(adRowsByProduct.get(p.key) ?? [])
+    const allocatedExpense = expenseAllocation.get(p.key) ?? 0
+    const uncertainCosts = Boolean(p.estimatedUnits || p.estimatedAds || estimatedProductAllocation)
+    const estimated = !adScopeComplete || unmappedAds || uncertainCosts || Boolean(allocatedExpense && salesProducts.length > 1) || manualMappings.has(p.key)
+    const targetMetrics = evaluateAds({ ...p, expense: allocatedExpense, conversions: performance.conversions,
+      dataIncomplete: dataIncomplete || !expenseKnown, comparablePeriods: adScopeComplete && !unmappedAds,
+      target: store.targetProfitPerUnit, estimated: uncertainCosts })
     return {
       ...p, ...financial, isProduct, dataIncomplete, costKey: source ? identity(source) : undefined,
-      adRoas: p.attributionIncomplete ? null : divide(p.attributed, p.key === 'shared-ads' ? sharedReportedSpend : unmatchedAd ? p.ads : p.directAds),
-      ...evaluateAds({ ...p, profit: financial.profit, dataIncomplete, comparablePeriods, target: store.targetProfitPerUnit }),
+      performance, estimated, allocatedExpense, ...targetMetrics, adRoas: performance.adRoas,
+      feeRate: divide(p.fees - p.embeddedRefund, p.revenue),
+      platformFees: p.fees - p.embeddedRefund,
+      blendedRoas: adScopeComplete && isProduct ? financial.roas : null,
     }
   })
   const cents = (value: number) => Math.round(value * 100) / 100
@@ -421,15 +511,27 @@ export function analyze(store: Store, range: Range = {}) {
   if (difference !== 0) markIncomplete('Keuntungan produk dan nilai belum teralokasi tidak merekonsiliasi dengan total toko.')
   const net = storeMetrics.profit + adjustments.appliedAdjustment - expense
   const roasStatus: ResultStatus = storeMetrics.roas === null || !hasSalesData ? 'unavailable'
-    : !comparablePeriods || scopedAds.some(ad => ad.spendMissing) ? 'estimated' : 'complete'
+    : !adScopeComplete ? 'estimated' : 'complete'
   const reportedAdSpend = scopedAds.reduce((sum, row) => sum + row.spend, 0)
   const directGmvKnown = scopedAds.some(row => row.directGmv !== undefined)
   const adDirectGmv = scopedAds.reduce((sum, row) => sum + (row.directGmv ?? 0), 0)
-  const reportedAdRoas = attributedKnown ? divide(totals.attributed, reportedAdSpend) : null
-  const reportedDirectRoas = directGmvKnown ? divide(adDirectGmv, reportedAdSpend) : null
+  const adSummary = adPerformance(scopedAds)
+  const reportedAdRoas = adSummary.adRoas
+  const reportedDirectRoas = adSummary.directRoas
   const netStatus: ResultStatus = !hasSalesData ? 'unavailable' : incomplete.size ? 'estimated' : 'complete'
+  const unitsKnown = !unknownUnits && totals.units > 0
+  const salesKnown = activeOrders.size > 0
+  const salesRows = [...products.values()].filter(p => p.units > 0 || p.revenue !== 0)
+  const feesKnown = (ledger.length > 0 || incomeDates.size > 0) && !salesRows.some(p => p.feesIncomplete)
+  const hppKnown = unitsKnown && !salesRows.some(p => p.costIncomplete)
+  const adsKnown = scopedAds.some(ad => !ad.spendMissing) || totals.ads !== 0
+  const profitability = profitPlanning({
+    ...totals, expense, salesKnown, unitsKnown, feesKnown, hppKnown, expenseKnown, adsKnown, target: store.targetProfitPerUnit,
+  })
+  const platformFees = totals.fees - totals.embeddedRefund
   return {
-    ...totals, ...storeMetrics, net, roasStatus, netStatus, actualUnits, estimatedUnits, unknownUnits,
+    ...totals, ...storeMetrics, net, profitability, expenseKnown, platformFees, feeRate: divide(platformFees, totals.revenue),
+    orderSkuChecks, adSummary, adMappings: [...mappingOptions.values()], roasStatus, netStatus, actualUnits, estimatedUnits, unknownUnits,
     summaryChecks, feeCategories: Object.fromEntries([...feeBreakdown.keys()].map(name => [name, feeCategory(name)])), feeBreakdown: [...feeBreakdown].map(([name, amount]) => ({ name, amount })),
     reconciliation: { productProfit, unallocatedAds, otherUnallocated, difference },
     shopee: nativeOrders.length ? { ...shopeeTotals, hppEstimated: nativeHppEstimated } : undefined, ...adjustments,

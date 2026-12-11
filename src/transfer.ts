@@ -72,9 +72,9 @@ export function restore(value: unknown): State {
   if (!record(value) || value.version !== 1 || !record(value.state) || !Array.isArray(value.state.stores) || typeof value.state.active !== 'string') throw new Error('Format backup tidak valid.')
   const active = value.state.active
   const stores = value.state.stores.map((s: unknown) => {
-    if (!record(s) || !text(s.id) || !text(s.name) || !optionalUnits(s.targetProfitPerUnit)) throw new Error('Identitas toko dalam backup tidak valid.')
+    if (!record(s) || !text(s.id) || !text(s.name) || !optionalUnits(s.targetProfitPerUnit) || (s.adMappings !== undefined && (!record(s.adMappings) || !Object.values(s.adMappings).every(text)))) throw new Error('Identitas toko dalam backup tidak valid.')
     return {
-      id: s.id, name: s.name, targetProfitPerUnit: s.targetProfitPerUnit, reportImports: restoreReportImports(s.reportImports), shopee: restoreShopeeOptions(s.shopee),
+      id: s.id, name: s.name, targetProfitPerUnit: s.targetProfitPerUnit, adMappings: s.adMappings, reportImports: restoreReportImports(s.reportImports), shopee: restoreShopeeOptions(s.shopee),
       orders: collection(s.orders, r => text(r.order) && day(r.date) && integer(r.revenue) && optionalUnits(r.quantity) && optionalUnits(r.returned) && !(nonnegative(r.quantity) && nonnegative(r.returned) && r.returned > r.quantity) && optionalText(r.status) && optionalText(r.lineId) && optionalText(r.parentSku) && optionalText(r.returnStatus) && (r.completedAt === undefined || day(r.completedAt)) && optionalInt(r.originalPrice) && optionalInt(r.salePrice) && productFields(r), [...productKeys, 'order', 'date', 'revenue', 'quantity', 'returned', 'status', 'lineId', 'parentSku', 'returnStatus', 'completedAt', 'originalPrice', 'salePrice']),
       income: collection(s.income, r => text(r.order) && day(r.date) && integer(r.fees) && optionalInt(r.refund) && optionalInt(r.autoAds) && optionalText(r.entryId), ['order', 'date', 'fees', 'refund', 'autoAds', 'entryId', 'shopee']).map(row => ({ ...row, shopee: restoreIncomeDetails(row.shopee) })),
       ads: collection(s.ads, r => day(r.date) && finite(r.spend) && optionalNumber(r.attributed) && optionalText(r.entryId) && (r.periodEnd === undefined || day(r.periodEnd) && r.periodEnd >= r.date) && optionalNumber(r.directGmv) && optionalBoolean(r.spendMissing) && optionalText(r.adStatus) && optionalText(r.adType) && (r.adMetrics === undefined || numericRecord(r.adMetrics)) && productFields(r), [...productKeys, 'date', 'spend', 'attributed', 'entryId', 'periodEnd', 'directGmv', 'spendMissing', 'adStatus', 'adType', 'adMetrics']),
@@ -91,9 +91,27 @@ export async function excel(report: Report, summary: [string, string][], context
   XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([[context], ...summary, ...report.warnings.map(w => ['Catatan', w])]), 'Ringkasan')
   XLSX.utils.book_append_sheet(book, XLSX.utils.json_to_sheet(report.products.map(p => ({
     Produk: p.name, 'Product ID': p.productId, SKU: p.sku, Variasi: p.variation, 'Variation ID': p.variationId, Unit: p.units, 'Unit aktual': p.actualUnits, 'Unit estimasi': p.estimatedUnits,
-    Omzet: p.revenue, Potongan: p.fees, Iklan: p.ads, 'Alokasi produk': p.isProduct ? 'Produk teridentifikasi' : 'Belum teralokasi', 'Iklan langsung': p.directAds, 'Iklan estimasi': p.estimatedAds,
-    'HPP per unit': p.cost, 'Total HPP': p.cost === undefined || p.costIncomplete || p.unitIncomplete ? undefined : p.hpp, Keuntungan: p.isProduct && p.dataIncomplete ? undefined : p.profit, Margin: p.dataIncomplete ? undefined : p.margin, ROAS: p.roas, Status: p.dataIncomplete ? 'DATA BELUM LENGKAP' : p.profit < 0 ? 'Rugi' : p.profit > 0 ? 'Untung' : 'Impas',
+    Omzet: p.revenue, Refund: p.refund, Potongan: p.platformFees, 'Persentase potongan': p.feeRate, Iklan: p.ads,
+    'Alokasi produk': p.isProduct ? 'Produk teridentifikasi' : 'Belum teralokasi', 'Iklan langsung': p.directAds, 'Iklan estimasi': p.estimatedAds,
+    'HPP per unit': p.cost, 'Total HPP': p.cost === undefined || p.costIncomplete || p.unitIncomplete ? undefined : p.hpp,
+    'Biaya operasional dialokasikan': report.expenseKnown && p.isProduct ? p.allocatedExpense : undefined,
+    'Keuntungan sebelum iklan': p.afterAdsPerUnit === null ? undefined : p.contribution,
+    'Keuntungan setelah iklan': p.afterAdsPerUnit === null ? undefined : p.afterAds,
+    'Keuntungan per unit': p.afterAdsPerUnit, Margin: p.afterAdsMargin, 'Blended ROAS': p.blendedRoas,
+    'Break-even blended ROAS': p.breakEven, 'Target blended ROAS': p.targetRoas, 'Batas biaya iklan': p.maxAdSpend,
+    'Status target': p.targetStatus, 'Status angka keuntungan': p.afterAdsPerUnit === null ? 'DATA BELUM LENGKAP'
+      : p.estimated || report.netStatus !== 'complete' ? 'ESTIMASI' : 'AKTUAL',
   }))), 'Produk')
+  XLSX.utils.book_append_sheet(book, XLSX.utils.json_to_sheet(report.products.filter(p => p.performance.spend !== undefined || p.ads !== 0).map(p => ({
+    Produk: p.name, 'Product ID': p.productId, SKU: p.sku, Variasi: p.variation,
+    Impresi: p.performance.views, Klik: p.performance.clicks, CTR: p.performance.ctr, CPC: p.performance.cpc,
+    Konversi: p.performance.conversions, 'Rasio konversi': p.performance.conversionRate, 'Biaya per konversi': p.performance.costPerConversion,
+    'Produk terjual dari iklan': p.performance.sold, Biaya: p.performance.spend, 'Omzet teratribusi': p.performance.attributed,
+    'GMV langsung': p.performance.directGmv, 'ROAS iklan Shopee': p.adRoas, 'ROAS langsung Shopee': p.performance.directRoas,
+    'Blended ROAS': p.blendedRoas, 'Break-even blended ROAS': p.breakEven, 'Target blended ROAS': p.targetRoas,
+    'Batas biaya iklan': p.maxAdSpend, 'Estimasi laba teratribusi': p.attributedProfit,
+    Evaluasi: p.adEvaluation, Rekomendasi: p.recommendation,
+  }))), 'Iklan')
   XLSX.utils.book_append_sheet(book, XLSX.utils.json_to_sheet(report.daily.map(r => ({ Tanggal: r.date, Omzet: r.revenue, Potongan: r.fees, Iklan: r.ads, HPP: r.hpp, Keuntungan: r.profit }))), 'Harian')
   XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['Belum cocok'], ...report.unmatched.map(x => [x])]), 'Rekonsiliasi')
   if (report.feeBreakdown.length) XLSX.utils.book_append_sheet(book, XLSX.utils.json_to_sheet(report.feeBreakdown.map(row => ({ Kategori: report.feeCategories[row.name], Komponen: row.name, 'Nilai bertanda': row.amount }))), 'Rincian Shopee')
@@ -109,7 +127,7 @@ export async function pdf(report: Report, summary: [string, string][], context: 
   const lines = [
     context, ...summary.map(([label, val]) => `${label}  ${val}`), ...report.warnings,
     '', 'Analisis produk',
-    ...report.products.map(p => `${[p.name, p.sku, p.productId, p.variationId].filter(Boolean).join(' / ') || 'Produk tanpa identitas'} | ${p.units} unit | Omzet ${money(p.revenue)} | Potongan ${money(p.fees)} | Iklan ${money(p.ads)} | HPP ${p.dataIncomplete ? '—' : money(p.hpp)} | Keuntungan ${p.dataIncomplete && p.isProduct ? 'DATA BELUM LENGKAP' : money(p.profit)}`),
+    ...report.products.map(p => `${[p.name, p.sku, p.productId, p.variationId].filter(Boolean).join(' / ') || 'Produk tanpa identitas'} | ${p.units} unit | Omzet ${money(p.revenue)} | Potongan ${money(p.fees)} | Iklan ${money(p.ads)} | HPP ${p.dataIncomplete ? '—' : money(p.hpp)} | Keuntungan setelah iklan ${p.afterAdsPerUnit === null ? 'DATA BELUM LENGKAP' : `${money(p.afterAds)} (${p.estimated || report.netStatus !== 'complete' ? 'ESTIMASI' : 'AKTUAL'})`} | ${p.targetStatus}`),
     '', 'Rekonsiliasi', ...report.unmatched,
   ]
   for (const line of lines) {

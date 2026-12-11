@@ -93,6 +93,13 @@ function App() {
   const invalidRange = Boolean(from && to && from > to)
   const inRange = { from: invalidRange ? '' : from, to: invalidRange ? '' : to, basis }
   const report = useMemo(() => store ? analyze(store, { from: invalidRange ? '' : from, to: invalidRange ? '' : to, basis }) : null, [store, from, to, basis, invalidRange])
+  const updateTarget = demoMode ? undefined : (target?: number) => changeStore(s => ({ ...s, targetProfitPerUnit: target }))
+  const updateMapping = demoMode ? undefined : (key: string, product: string) => changeStore(s => {
+    const adMappings = { ...s.adMappings }
+    if (product) adMappings[key] = product
+    else delete adMappings[key]
+    return { ...s, adMappings }
+  })
   const stats = report ? summary(report) : []
   const updateCosts = (updates: { product: Product; cost?: number }[]) => changeStore(s => ({ ...s, costs: setCosts(s.costs, updates) }))
   const context = `${store?.name ?? 'LaporanKeuntungan'} · ${demoMode ? 'DEMO SINTETIS · ' : ''}${basis === 'order' ? 'Tanggal pesanan' : 'Tanggal pencairan'} · ${inRange.from || 'awal'} s.d. ${inRange.to || 'akhir'}`
@@ -145,8 +152,8 @@ function App() {
       {store && isAnalysis && <div className="filterbar card"><div><CalendarDays size={18}/> <strong>Periode laporan</strong></div><div className="actions"><label>Dari <input aria-label="Tanggal mulai" type="date" value={from} onChange={e => setFrom(e.target.value)}/></label><label>Sampai <input aria-label="Tanggal akhir" type="date" value={to} onChange={e => setTo(e.target.value)}/></label><select aria-label="Basis tanggal" value={basis} onChange={e => setBasis(e.target.value as typeof basis)}><option value="order">Tanggal pesanan</option><option value="settlement">Tanggal pencairan</option></select><button className="text-button" onClick={() => { setFrom(''); setTo('') }}>Reset</button></div></div>}
       {invalidRange && isAnalysis && <p className="notice" role="alert">Tanggal mulai melebihi tanggal akhir. Ringkasan sementara menampilkan seluruh periode.</p>}
       {!store && tab !== 'stores' && tab !== 'data' && <section className="card empty"><span className="empty-icon"><WalletCards size={30}/></span><h2>Siapkan toko pertama Anda</h2><p>Buat toko untuk mulai mengimpor laporan dan melihat keuntungan.</p>{storeForm}<button className="text-button" onClick={chooseDemo}>Jelajahi dengan data demo <ArrowUpRight size={15}/></button></section>}
-      {report && tab === 'dashboard' && <Dashboard report={report}/>}
-      {report && (tab === 'products' || tab === 'ads') && <><Notices report={report}/><ProductTable key={`${store?.id}-${tab}`} report={report} adsOnly={tab === 'ads'} onCosts={demoMode ? undefined : updateCosts} onTarget={demoMode ? undefined : target => changeStore(s => ({ ...s, targetProfitPerUnit: target }))}/></>}
+      {report && tab === 'dashboard' && <Dashboard key={store?.id} report={report} onTarget={updateTarget}/>}
+      {report && (tab === 'products' || tab === 'ads') && <><Notices report={report}/><ProductTable key={`${store?.id}-${tab}`} report={report} adsOnly={tab === 'ads'} onCosts={demoMode ? undefined : updateCosts} onTarget={updateTarget} onMapping={updateMapping}/></>}
       {store && (tab === 'import' || tab === 'costs') && (demoMode ? <section className="card panel"><h3>Gunakan toko lokal untuk mengubah data</h3><div className="actions"><button onClick={chooseDemo}>Keluar demo</button>{storeForm}</div></section> : tab === 'import' ? <Suspense fallback={<p role="status">Memuat modul impor…</p>}><ImportView key={store.id} store={store} onOptions={options => changeStore(s => ({ ...s, shopee: { ...s.shopee, ...options } }))} onDelete={kind => changeStore(s => deleteReport(s, kind))} onImport={(kind, result, replace, metadata, options) => {
         if (result.errors.length || !result.rows.length) return
         changeStore(s => saveReport(s, kind, result.rows, replace, metadata, options))

@@ -1,0 +1,26 @@
+﻿HASIL TAHAP 3 — LAPORANKEUNTUNGAN
+
+Catatan implementasi awal Tahap 3 untuk LaporanKeuntungan.
+Database HPP, penyimpanan IndexedDB, dan sistem multi-toko tetap digunakan.
+
+Ringkasan
+• Menampilkan keuntungan sebelum dan sesudah iklan, laba bersih, serta status aktual, estimasi, dan data belum lengkap.
+• Memisahkan ROAS iklan Shopee, ROAS langsung, dan blended ROAS toko. Blended ROAS mencakup penjualan organik dan diberi peringatan saat periode berbeda.
+
+Target dan analisis
+• Target keuntungan per unit tersimpan per toko. HPP dan biaya operasional berpengaruh pada batas biaya iklan, break-even ROAS, serta target blended ROAS.
+• Analisis produk menampilkan status target dan mempertahankan edit HPP langsung serta massal.
+• Analisis iklan menggunakan metrik sumber dan memberikan rekomendasi berdasarkan margin, anggaran, konversi, dan kelengkapan data.
+• Tabel memiliki header dan kolom produk yang tetap terlihat saat digulir, pemilih kolom, dan tooltip nama produk.
+
+Rekonsiliasi
+• Selisih baris Order dan Sku tampil sebelum alokasi.
+• Pemetaan manual iklan disimpan per toko dan ikut dalam backup. Pemindahan biaya ke produk mempertahankan total biaya iklan toko.
+
+Verifikasi
+• Lint, 29 tes, dan build produksi lulus.
+• Uji Chromium mencakup pemetaan manual, target setelah muat ulang, edit HPP, ekspor Excel/PDF/backup, dan tampilan ponsel.
+• Dua catatan rekonsiliasi, biaya Rp69.495 pada laporan pengguna, dan nominal worksheet pendukung masih memerlukan sampel laporan yang sudah disanitasi. Pemetaan dengan biaya Rp69.495 sudah diuji menggunakan data sintetis.
+• Hasil checkpoint dan verifikasi terbaru tercatat di hasil-perbaikan-ringkasan-tahap-3.txt.
+
+Untuk membuka hasil ini, gunakan tautan browser yang diberikan bersama ringkasan. File hasil adalah teks biasa yang bisa diseleksi dan disalin.

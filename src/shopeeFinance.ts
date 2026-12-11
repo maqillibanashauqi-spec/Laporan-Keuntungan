@@ -70,9 +70,12 @@ export function adjustmentTotals(store: Store, income: ShopeeRow[], within: (dat
   const independent = unique.filter(row => !income.some(r => Boolean(
     row.order && row.order === r.order || row.reference && row.reference === r.shopee.application,
   )))
-  const compensation = sum(unique.filter(row => /kompensasi|compensation/i.test(row.name)), row => row.amount)
+  const compensationRows = unique.filter(row => /kompensasi|compensation/i.test(row.name))
+  const compensation = sum(compensationRows, row => row.amount)
   return {
     adjustment: sum(unique, row => row.amount),
+    adjustmentKnown: unique.length > 0, compensationKnown: compensationRows.length > 0,
+    otherAdjustmentsKnown: unique.length > compensationRows.length,
     compensation, otherAdjustments: sum(unique, row => row.amount) - compensation,
     appliedAdjustment: store.shopee?.includeAdjustments ? sum(independent, row => row.amount) : 0,
     pendingAdjustment: independent.length > 0 && !store.shopee?.includeAdjustments,
@@ -88,6 +91,9 @@ export function feeCategory(name: string) {
     [/proses.*pesanan|order processing/i, 'Biaya proses pesanan'],
     [/affiliate|afiliasi/i, 'Komisi affiliate'],
     [/refund|pengembalian dana/i, 'Refund'],
+    [/isi saldo otomatis|auto.?top.?up/i, 'Saldo iklan otomatis'],
+    [/biaya transaksi|transaction fee/i, 'Biaya transaksi'],
+    [/biaya program|program fee/i, 'Biaya program'],
     [/pajak|\bppn\b|\bpph\b|\bvat\b/i, 'Pajak'],
     [/ongkir|pengiriman|shipping|subsidi/i, 'Ongkir dan subsidi'],
     [/layanan|service fee/i, 'Biaya layanan'],

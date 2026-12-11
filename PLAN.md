@@ -21,3 +21,10 @@ Omzet berasal dari nilai baris produk, dikurangi refund aktual yang dipetakan te
 3. Tambahkan dashboard, grafik, ekspor, backup dan demo.
 4. Uji kasus sintetis, build produksi, dan siapkan deployment Pages.
 5. Verifikasi alias dan semantik nominal dengan sampel Shopee asli ketika tersedia.
+
+## Checkpoint Tahap 3
+
+- Ringkasan memakai kontribusi sebelum iklan, margin setelah iklan, biaya per unit, target laba, batas anggaran, dan tiga jenis ROAS. Jika biaya operasional belum dicatat, hasil berbasis biaya yang tersedia diberi label estimasi dan laba bersih belum dapat ditetapkan.
+- Pemetaan manual iklan dan target laba disimpan per toko serta dipulihkan dari backup JSON. Analisis dan ekspor memakai mesin perhitungan yang sama.
+- Uji regresi memakai data sintetis untuk mencakup 722 unit estimasi, perbandingan lintas periode, biaya operasional nol, kompensasi yang belum tersedia, dan pemetaan iklan tanpa perubahan total biaya toko.
+- Validasi berikutnya memerlukan sampel Shopee yang disanitasi untuk mencocokkan kolom dan nominal Summary, Adjustment, Seller Fee, dan Shipping Fee Discrepancy, serta mengulang dua catatan rekonsiliasi yang dilaporkan pengguna. Laporan asli, file backup toko, dan data pembeli disimpan di luar repositori.

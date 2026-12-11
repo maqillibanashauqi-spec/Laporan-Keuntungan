@@ -10,7 +10,7 @@ function sample(): Store {
       { order: 'A', lineId: '1', date, productId: 'P1', sku: 'RED', variationId: 'V1', quantity: 2, revenue: 20000 },
       { order: 'A', lineId: '2', date, productId: 'P1', sku: 'BLUE', variationId: 'V2', quantity: 1, revenue: 10000 },
     ],
-    income: [{ order: 'A', entryId: '1', date: '2026-05-06', fees: 3000 }],
+    income: [{ order: 'A', entryId: '1', date, fees: 3000 }],
     ads: [{ date, sku: 'RED', spend: 1000, attributed: 5000 }],
     costs: [{ sku: 'RED', cost: 4000 }, { sku: 'BLUE', cost: 3500 }],
     expenses: [{ id: '1', date, amount: 500, name: 'Kemasan' }],
@@ -63,6 +63,7 @@ describe('rekonsiliasi keuntungan', () => {
   })
   it('membedakan tanggal pesanan, pencairan, dan biaya aktual pada periode berbeda', () => {
     const store = sample()
+    store.income[0].date = '2026-05-06'
     const orderBasis = analyze(store, { from: '2026-05-04', to: '2026-05-04' })
     expect(orderBasis).toMatchObject({ revenue: 30000, fees: 3000, ads: 1000 })
     expect(orderBasis.warnings.join(' ')).toMatch(/Cakupan tanggal laporan berbeda.*di luar filter/)
@@ -177,11 +178,68 @@ it('menggunakan margin kontribusi untuk break-even, target dan estimasi laba ter
   store.targetProfitPerUnit = 1000
   const product = analyze(store).products.find(p => p.sku === 'RED')!
   expect(product).toMatchObject({
-    contributionMargin: 0.5, breakEven: 2, maxAdSpend: 8000, maxAdPerUnit: 4000, targetRoas: 2.5,
-    targetDelta: 3500, attributedProfit: 1500, adEvaluation: 'Di atas break-even ROAS',
+    contribution: 9667, breakEven: 20000 / 9667, maxAdSpend: 7667, maxAdPerUnit: 3833.5, targetRoas: 20000 / 7667,
+    targetDelta: 3333.5, adEvaluation: 'Di atas break-even ROAS',
+  })
+  expect(product.attributedProfit).toBeCloseTo(1416.75)
+  expect(analyze(store).profitability).toMatchObject({
+    contribution: 15000, afterAds: 14000, targetTotal: 3000, maxAdSpend: 12000,
+    targetRoas: 2.5, breakEven: 2, targetDeltaTotal: 11000,
   })
   store.ads[0].periodEnd = '2026-05-31'
   expect(analyze(store).products.find(p => p.sku === 'RED')).toMatchObject({ attributedProfit: null, adEvaluation: 'Perlu evaluasi karena periode berbeda' })
   store.costs[0].cost = 20000
   expect(analyze(store).products.find(p => p.sku === 'RED')?.breakEven).toBeNull()
+})
+
+
+it('menandai ROAS lintas periode tetapi tetap menghitung target jika biaya tersedia, dan mengosongkan rasio saat anggaran nol', () => {
+  const store = sample()
+  store.reportImports = { income: [{ filename: 'Penghasilan sintetis', rows: 1, from: '2026-05-01', to: '2026-05-31' }] }
+  store.targetProfitPerUnit = 1000
+  expect(analyze(store)).toMatchObject({ roasStatus: 'estimated', comparablePeriods: false, profitability: { targetRoas: 2.5 } })
+  store.reportImports = undefined
+  store.targetProfitPerUnit = 10000
+  expect(analyze(store).profitability).toMatchObject({ targetTotal: 30000, maxAdSpend: 0, targetRoas: null, targetFeasible: false })
+})
+
+it('memindahkan biaya dan metrik iklan ke hasil pemetaan tanpa mengubah total, termasuk setelah restore', async () => {
+  const { restore } = await import('./transfer')
+  const store = sample()
+  store.ads.push({
+    date: store.ads[0].date, productId: 'IKLAN-ALIAS', spend: 69495, attributed: 90000, directGmv: 40000,
+    adMetrics: { views: 1000, clicks: 100, conversions: 25, sold: 30 },
+  })
+  const previous = analyze(store)
+  expect(previous.reconciliation.unallocatedAds).toBe(69495)
+  const key = previous.adMappings[0].key
+  const product = previous.products.find(p => p.sku === 'BLUE')!
+  store.adMappings = { [key]: product.key }
+  const restored = restore(JSON.parse(JSON.stringify({ version: 1, state: { stores: [store], active: store.id } }))).stores[0]
+  const report = analyze(restored)
+  expect(report.ads).toBe(previous.ads)
+  expect(report.profit).toBe(previous.profit)
+  expect(report.reconciliation.unallocatedAds).toBe(0)
+  expect(report.reconciliation.difference).toBe(0)
+  expect(report.reportedAdRoas).toBe(95000 / 70495)
+  expect(report.reportedDirectRoas).toBeNull()
+  expect(report.products.find(p => p.key === product.key)?.performance).toMatchObject({
+    views: 1000, clicks: 100, conversions: 25, sold: 30, ctr: 0.1, cpc: 694.95,
+    conversionRate: 0.25, costPerConversion: 2779.8, directRoas: 40000 / 69495,
+  })
+})
+
+it('mensyaratkan margin, ruang anggaran dan konversi sebelum menyarankan menaikkan iklan', () => {
+  const store = sample()
+  store.targetProfitPerUnit = 1000
+  const recommendation = () => analyze(store).products.find(p => p.sku === 'RED')?.recommendation
+  expect(recommendation()).toBe('DATA BELUM MENCUKUPI')
+  store.ads[0].adMetrics = { conversions: 10 }
+  expect(recommendation()).toBe('PERTAHANKAN IKLAN')
+  store.ads[0].adMetrics.conversions = 20
+  expect(recommendation()).toBe('PERTIMBANGKAN NAIKKAN IKLAN')
+  store.targetProfitPerUnit = 4700
+  expect(recommendation()).toBe('EVALUASI DAN KURANGI IKLAN')
+  store.costs[0].cost = 20000
+  expect(recommendation()).toBe('PERTIMBANGKAN HENTIKAN IKLAN')
 })

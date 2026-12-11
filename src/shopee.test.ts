@@ -204,3 +204,41 @@ it('mengimpor ulang tanpa menambah baris dan menghapus satu jenis laporan tanpa 
   expect(removed.ads).toEqual(first.ads)
   expect(removed.shopee?.adjustments).toEqual([])
 })
+
+
+it('menampilkan metrik benchmark Ringkasan sebagai estimasi dengan 722 unit dan periode berbeda', async () => {
+  const { summary, netDisplay } = await import('./Dashboard')
+  const { store } = await fixture()
+  store.shopee = { ...store.shopee, estimateUnits: true, adjustments: [] }
+  store.targetProfitPerUnit = 10000
+  const report = analyze(store)
+  expect(report).toMatchObject({
+    revenue: 53502961, units: 722, hpp: 26714000, platformFees: 11042722, refund: 532957, ads: 6632078,
+    expenseKnown: false, comparablePeriods: false, netStatus: 'estimated', compensationKnown: false, otherAdjustmentsKnown: false,
+    profitability: {
+      contribution: 15213282, afterAds: 8581204, targetTotal: 7220000, maxAdSpend: 7993282,
+      expensePerUnit: null, hppPerUnit: 37000,
+    },
+  })
+  expect(report.profitability.afterAdsMargin).toBeCloseTo(0.1604, 4)
+  expect(report.profitability.afterAdsPerUnit).toBeCloseTo(11885.32)
+  expect(report.profitability.breakEven).toBeCloseTo(3.52)
+  expect(report.profitability.targetRoas).toBeCloseTo(6.69)
+  const values = Object.fromEntries(summary(report))
+  expect(values['Margin keuntungan setelah iklan']).toBe('16,04% · ESTIMASI lintas periode')
+  expect(values['Rata-rata keuntungan setelah iklan per unit']).toMatch(/11\.885 · ESTIMASI lintas periode/)
+  expect(values['Break-even blended ROAS']).toBe('3,52× · ESTIMASI')
+  expect(values['Target blended ROAS']).toBe('6,69× · ESTIMASI')
+  expect(values['Biaya operasional per unit']).toBe('Belum dicatat')
+  expect(values['Kompensasi tercatat']).toBe('Belum tersedia')
+  expect(values['Penyesuaian lainnya tercatat']).toBe('Belum tersedia')
+  expect(netDisplay(report)).toMatchObject({ label: 'Laba bersih belum dapat ditetapkan', value: '—' })
+
+  store.expenses = [{ id: 'nol', date: '2026-11-10', name: 'Biaya nol terkonfirmasi', amount: 0 }]
+  store.shopee.adjustments = [{ name: 'Kompensasi', date: '2026-11-10', amount: 0 }]
+  const explicitZero = analyze(store)
+  expect(explicitZero.profitability.expensePerUnit).toBe(0)
+  expect(explicitZero.compensationKnown).toBe(true)
+  expect(Object.fromEntries(summary(explicitZero))['Kompensasi tercatat']).toMatch(/Rp\s0/)
+  expect(netDisplay(explicitZero).label).toBe('Laba bersih (estimasi)')
+})

@@ -1,0 +1,23 @@
+# Rencana LaporanKeuntungan
+
+Aplikasi React berjalan sebagai situs statis di GitHub Pages. File diproses di browser. IndexedDB menyimpan laporan yang sudah dinormalisasi, HPP, dan biaya operasional per toko. Mode demo hanya memakai data sintetis dalam memori.
+
+## Struktur dan model
+
+- `src/importer.ts` membaca worksheet XLSX dan CSV, mencari kandidat header, dan menerapkan pemetaan eksplisit. Hasil berisi kolom finansial dan identitas produk yang diizinkan.
+- `src/model.ts` mendefinisikan toko, baris pesanan, pencairan, iklan, HPP dan pengeluaran.
+- `src/engine.ts` merekonsiliasi nomor pesanan dan mengagregasi produk menurut identitas gabungan.
+- `src/storage.ts` menyimpan snapshot lokal. `src/transfer.ts` menangani ekspor dan validasi restore.
+- Dashboard memberi akses ke analisis, impor, HPP dan administrasi data.
+
+## Formula
+
+Omzet berasal dari nilai baris produk, dikurangi refund aktual yang dipetakan terpisah. Potongan aktual berasal dari laporan Penghasilan dan dialokasikan dalam pesanan menurut nilai produk. Input potongan harus mengecualikan refund dan saldo iklan. Biaya iklan toko tanpa produk dibagi menurut omzet bersih dan ditandai estimasi. HPP adalah unit yang dikenakan biaya dikali biaya satuan. Keuntungan penjualan adalah omzet bersih dikurangi potongan, iklan, dan HPP. Laba bersih mengurangi biaya operasional. Margin adalah laba bersih dibagi omzet. ROAS toko memakai omzet bersih, ROAS iklan memakai pendapatan teratribusi, dan break-even ROAS adalah kebalikan margin kontribusi sebelum iklan. Rasio tanpa penyebut positif tidak ditampilkan.
+
+## Tahapan
+
+1. Siapkan proyek, navigasi, penyimpanan, toko dan HPP.
+2. Buat parser modular, preview tanpa data pembeli, dan rekonsiliasi.
+3. Tambahkan dashboard, grafik, ekspor, backup dan demo.
+4. Uji kasus sintetis, build produksi, dan siapkan deployment Pages.
+5. Verifikasi alias dan semantik nominal dengan sampel Shopee asli ketika tersedia.

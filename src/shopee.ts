@@ -1,0 +1,268 @@
+import { date, normalize, rupiah, str, type ParseResult, type Sheet } from './importer'
+import { isoDate, type Adjustment, type Ad, type Income, type IncomeCheck, type Kind, type Order, type ShopeeOptions } from './model'
+
+const column = (header: unknown[], ...aliases: string[]) => {
+  const names = aliases.map(normalize)
+  return header.findIndex(value => names.includes(normalize(value)))
+}
+const periodFromName = (filename: string) => {
+  const match = /(\d{4})(\d{2})(\d{2})[-_](\d{4})(\d{2})(\d{2})/.exec(filename)
+  if (!match) return undefined
+  const from = match.slice(1, 4).join('-')
+  const to = match.slice(4, 7).join('-')
+  return isoDate(from) && isoDate(to) && from <= to ? { from, to } : undefined
+}
+const missing = (value: unknown) => !str(value) || /^[-–—]+$/.test(str(value))
+function valueOf(row: unknown[], index: number) {
+  const value = row[index]
+  return missing(value) ? undefined : str(value)
+}
+function amount(value: unknown, format: 'id' | 'intl', required = false) {
+  if (missing(value)) {
+    if (required) throw new Error('Nominal wajib kosong.')
+    return undefined
+  }
+  const parsed = rupiah(value, format)
+  if (!Number.isSafeInteger(Math.round(parsed))) throw new Error('Nominal di luar batas presisi.')
+  return parsed
+}
+function quantity(value: unknown) {
+  const n = amount(value, 'id')
+  if (n !== undefined && (!Number.isSafeInteger(n) || n < 0)) throw new Error('Unit harus bilangan bulat nonnegatif.')
+  return n
+}
+const xlsxMoney = (value: unknown, required = false) => {
+  const n = amount(value, 'id', required)
+  return n === undefined ? undefined : Math.round(n)
+}
+type NativeResult = { kind: Kind; sheet: string; header: number; result: ParseResult; period?: { from: string; to: string }; options?: ShopeeOptions; notes: string[] }
+function parseRows<T>(sheet: Sheet, header: number, parse: (row: unknown[], index: number) => T, marker?: number) {
+  const rows: T[] = []
+  const errors: string[] = []
+  sheet.rows.slice(header + 1).forEach((row, i) => {
+    if (row.every(missing)) return
+    if (marker !== undefined && missing(row[marker]) && row.every((value, index) => index === 0 || missing(value))) return
+    try { rows.push(parse(row, i + header + 2)) }
+    catch (error) { errors.push(`Baris ${i + header + 2} · ${(error as Error).message}`) }
+  })
+  if (!rows.length) errors.unshift(errors.length ? 'Tidak ada transaksi valid.' : 'Laporan kosong.')
+  return { rows, errors }
+}
+function parseIncome(sheet: Sheet, header: number) {
+  const titles = sheet.rows[header]
+  const col = (...names: string[]) => column(titles, ...names)
+  const level = col('Lihat berdasarkan')
+  const order = col('No. Pesanan')
+  const created = col('Waktu Pesanan Dibuat')
+  const released = col('Tanggal Dana Dilepaskan')
+  const gross = col('Harga Produk')
+  const payout = col('Total Penghasilan')
+  const refund = col('Jumlah Pengembalian Dana ke Pembeli')
+  const autoAds = col('Biaya Isi Saldo Otomatis (dari Penghasilan)')
+  const application = col('No. Pengajuan')
+  const product = col('ID Produk')
+  const name = col('Nama Produk')
+  if ([level, order, created, released, gross, payout, refund, autoAds, application, product, name].some(i => i < 0)) {
+    return { rows: [], errors: ['Header Penghasilan Shopee belum lengkap. Periksa worksheet Penghasilan dan baris header.'] }
+  }
+  const orderDates = new Map<string, { released: string; created: string }>()
+  for (const row of sheet.rows.slice(header + 1)) {
+    if (normalize(row[level]) !== 'order') continue
+    try { orderDates.set(str(row[order]), { released: date(row[released]), created: date(row[created]) }) }
+    catch { /* The transaction validator reports invalid dates. */ }
+  }
+  const parsed = parseRows<Income>(sheet, header, row => {
+    const type = normalize(row[level])
+    const id = valueOf(row, order)
+    if (!id || (type !== 'order' && type !== 'sku')) throw new Error('Nomor pesanan atau jenis baris Order/Sku tidak valid.')
+    const grossValue = xlsxMoney(row[gross], type === 'order') ?? 0
+    const payoutValue = xlsxMoney(row[payout], type === 'order') ?? 0
+    const components: Record<string, number> = {}
+    for (let i = 11; i < 38; i++) {
+      const title = str(titles[i])
+      if (!title) continue
+      const n = xlsxMoney(row[i])
+      if (n !== undefined) components[`${i + 1} · ${title}`] = n
+    }
+    const dates = orderDates.get(id)
+    return {
+      order: id, date: type === 'sku' && missing(row[released]) && dates ? dates.released : date(row[released]), fees: 0,
+      refund: xlsxMoney(row[refund]), autoAds: xlsxMoney(row[autoAds]),
+      shopee: {
+        level: type === 'order' ? 'Order' : 'Sku', orderDate: type === 'sku' && missing(row[created]) && dates ? dates.created : date(row[created]), gross: grossValue, payout: payoutValue, components,
+        application: valueOf(row, application), productId: valueOf(row, product), name: valueOf(row, name),
+      },
+    }
+  }, level)
+  const occurrences = new Map<string, number>()
+  for (const row of parsed.rows) {
+    const key = JSON.stringify(row)
+    const occurrence = (occurrences.get(key) ?? 0) + 1
+    occurrences.set(key, occurrence)
+    row.entryId = JSON.stringify([key, occurrence])
+  }
+  return parsed
+}
+function parseOrders(sheet: Sheet, header: number) {
+  const titles = sheet.rows[header]
+  const col = (...names: string[]) => column(titles, ...names)
+  const order = col('No. Pesanan')
+  const created = col('Waktu Pesanan Dibuat')
+  const subtotal = col('Subtotal Pesanan')
+  const sold = col('Harga Setelah Diskon')
+  const units = col('Jumlah')
+  const returned = col('Returned quantity')
+  const status = col('Status Pesanan')
+  const returnStatus = col('Status Pembatalan/ Pengembalian')
+  const parentSku = col('SKU Induk')
+  const sku = col('Nomor Referensi SKU')
+  const name = col('Nama Produk')
+  const variant = col('Nama Variasi')
+  const original = col('Harga Awal')
+  const complete = col('Waktu Pesanan Selesai')
+  return parseRows<Order>(sheet, header, row => {
+    const id = valueOf(row, order)
+    if (!id) throw new Error('Nomor pesanan kosong.')
+    const count = quantity(row[units])
+    const returnedCount = quantity(row[returned])
+    if (count !== undefined && returnedCount !== undefined && returnedCount > count) throw new Error('Unit retur melebihi unit terjual.')
+    const salePrice = xlsxMoney(row[sold])
+    const revenue = xlsxMoney(row[subtotal]) ?? (count !== undefined && salePrice !== undefined ? count * salePrice : undefined)
+    if (revenue === undefined) throw new Error('Subtotal atau harga × unit tidak tersedia.')
+    const completed = row[complete]
+    return {
+      order: id, date: date(row[created]), status: valueOf(row, status), returnStatus: valueOf(row, returnStatus),
+      parentSku: valueOf(row, parentSku), sku: valueOf(row, sku) ?? valueOf(row, parentSku),
+      name: valueOf(row, name), variation: valueOf(row, variant), quantity: count, returned: returnedCount,
+      originalPrice: xlsxMoney(row[original]), salePrice, revenue,
+      completedAt: missing(completed) ? undefined : date(completed),
+    }
+  }, order)
+}
+const adColumns = {
+  views: 'Dilihat', clicks: 'Jumlah Klik', conversions: 'Konversi', directConversions: 'Konversi Langsung',
+  sold: 'Produk Terjual', directSold: 'Terjual Langsung', sourceRoas: 'Efektifitas Iklan', sourceDirectRoas: 'Efektivitas Langsung',
+}
+function adPeriod(sheet: Sheet, header: number) {
+  const metadata = sheet.rows.slice(0, header).find(row => /^periode\b/i.test(str(row[0])))
+  const values = metadata?.map(str).join(' ').match(/\d{4}-\d{2}-\d{2}|\d{1,2}[./_-]\d{1,2}[./_-]\d{4}/g) ?? []
+  if (values.length !== 2) return undefined
+  try {
+    const parsed = values.map(value => date(/^\d{4}-/.test(value) ? value : value.replace(/[._]/g, '/')))
+    const [from, to] = parsed
+    return from <= to ? { from, to } : undefined
+  } catch { return undefined }
+}
+function parseAds(sheet: Sheet, header: number, period: { from: string; to: string }) {
+  const titles = sheet.rows[header]
+  const col = (...names: string[]) => column(titles, ...names)
+  const name = col('Nama Iklan')
+  const status = col('Status')
+  const type = col('Jenis Iklan')
+  const product = col('Kode Produk')
+  const spend = col('Biaya')
+  const attributed = col('Omzet Penjualan')
+  const direct = col('Penjualan Langsung (GMV Langsung)')
+  const metrics = Object.entries(adColumns).map(([key, title]) => [key, col(title)] as const)
+  const parsed = parseRows<Ad>(sheet, header, row => {
+    const adName = valueOf(row, name)
+    if (!adName) throw new Error('Nama Iklan kosong.')
+    const cost = amount(row[spend], 'intl')
+    return {
+      name: adName, productId: valueOf(row, product), adStatus: valueOf(row, status), adType: valueOf(row, type),
+      date: period.from, periodEnd: period.to, spend: cost ?? 0, spendMissing: cost === undefined || undefined,
+      attributed: amount(row[attributed], 'intl'), directGmv: amount(row[direct], 'intl'),
+      adMetrics: Object.fromEntries(metrics.flatMap(([key, i]) => {
+        const n = amount(row[i], 'intl')
+        return n === undefined ? [] : [[key, n]]
+      })),
+    }
+  }, name)
+  const occurrences = new Map<string, number>()
+  for (const row of parsed.rows) {
+    const key = JSON.stringify(row)
+    const occurrence = (occurrences.get(key) ?? 0) + 1
+    occurrences.set(key, occurrence)
+    row.entryId = JSON.stringify([key, occurrence])
+  }
+  return parsed
+}
+function readAdjustment(sheet: Sheet | undefined, period: NativeResult['period'], notes: string[]) {
+  if (!sheet) return []
+  const amountNames = ['Jumlah Penyesuaian', 'Total Penyesuaian', 'Nilai Penyesuaian', 'Adjustment Amount', 'Jumlah Kompensasi', 'Jumlah Penyesuaian (IDR)', 'Nilai Penyesuaian (IDR)', 'Jumlah Penyesuaian Dana', 'Nilai Adjustment']
+  const candidate = sheet.rows.findIndex((row, i) => i < 50 && column(row, ...amountNames) >= 0)
+  const header = candidate < 0 ? 12 : candidate
+  const titles = sheet.rows[header] ?? []
+  const value = column(titles, ...amountNames, 'Jumlah', 'Amount')
+  const compensationColumn = column(titles, 'Jumlah Kompensasi', 'Nilai Kompensasi', 'Compensation Amount')
+  const description = column(titles, 'Jenis Penyesuaian', 'Alasan Penyesuaian', 'Deskripsi', 'Jenis', 'Adjustment Type', 'Keterangan', 'Tipe Penyesuaian', 'Detail Penyesuaian')
+  const timestamp = column(titles, 'Tanggal Penyesuaian', 'Waktu Penyesuaian', 'Tanggal', 'Adjustment Date')
+  const order = column(titles, 'No. Pesanan', 'Nomor Pesanan', 'Order ID')
+  const reference = column(titles, 'No. Pengajuan', 'ID Penyesuaian', 'No. Referensi', 'Adjustment ID')
+  if (value < 0) {
+    notes.push('Kolom nominal Adjustment pada baris 13 belum dikenali. Penyesuaian belum dimasukkan.')
+    return []
+  }
+  const parsed = parseRows<Adjustment>(sheet, header, row => ({
+    amount: xlsxMoney(row[value], true)!, name: valueOf(row, description) ?? (value === compensationColumn ? 'Kompensasi' : 'Penyesuaian'),
+    date: missing(row[timestamp]) ? undefined : date(row[timestamp]),
+    order: valueOf(row, order), reference: valueOf(row, reference), periodStart: period?.from, periodEnd: period?.to,
+  }))
+  notes.push(...parsed.errors.filter(message => message !== 'Laporan kosong.').map(message => `Adjustment · ${message}`))
+  return parsed.rows
+}
+function readSummary(sheet: Sheet | undefined, period: NativeResult['period'], notes: string[]) {
+  if (!sheet || !period) return []
+  const check: IncomeCheck = { periodStart: period.from, periodEnd: period.to }
+  const grossLabels = ['Harga Produk', 'Omzet Kotor', 'Total Harga Produk', 'Total Penjualan Kotor', 'Gross Sales']
+  const payoutLabels = ['Total Penghasilan', 'Dana Cair', 'Total Dana Dilepaskan', 'Penghasilan yang Dilepaskan', 'Total Income', 'Escrow Amount']
+  const tryAmount = (value: unknown) => {
+    try { return xlsxMoney(value) } catch { return undefined }
+  }
+  for (const [i, row] of sheet.rows.entries()) {
+    const grossCol = column(row, ...grossLabels)
+    const payoutCol = column(row, ...payoutLabels)
+    if (grossCol >= 0 && payoutCol >= 0) {
+      const next = sheet.rows[i + 1] ?? []
+      check.gross ??= tryAmount(next[grossCol])
+      check.payout ??= tryAmount(next[payoutCol])
+      continue
+    }
+    for (const [key, index] of [['gross', grossCol], ['payout', payoutCol]] as const) {
+      if (index < 0 || check[key] !== undefined) continue
+      check[key] = row.slice(index + 1).map(tryAmount).find(n => n !== undefined)
+    }
+  }
+  if (check.gross !== undefined || check.payout !== undefined) return [check]
+  notes.push('Nominal pembanding worksheet Summary belum dikenali.')
+  return []
+}
+export function parseShopee(sheets: Sheet[], filename: string): NativeResult | undefined {
+  const find = (name: string) => sheets.find(sheet => normalize(sheet.name) === normalize(name))
+  const income = find('Penghasilan')
+  if (income) {
+    const header = income.rows.findIndex((row, i) => i < 50 && column(row, 'Lihat berdasarkan') >= 0 && column(row, 'No. Pesanan') >= 0)
+    if (header >= 0 || /^income\./i.test(filename)) {
+      const period = periodFromName(filename)
+      const notes: string[] = []
+      const result = header < 0 ? { rows: [], errors: ['Header worksheet Penghasilan belum dikenali.'] } : parseIncome(income, header)
+      if (result.rows.length && !result.rows.some(row => row.shopee?.level === 'Order')) result.errors.push('Laporan Penghasilan tidak memiliki baris Order.')
+      const adjustments = readAdjustment(find('Adjustment'), period, notes)
+      const checks = readSummary(find('Summary'), period, notes)
+      return { kind: 'income', sheet: income.name, header: Math.max(0, header), result, period, options: { adjustments, checks, importNotes: notes }, notes }
+    }
+  }
+  const orders = find('orders')
+  if (orders && ['No. Pesanan', 'Waktu Pesanan Dibuat', 'Jumlah', 'Status Pesanan'].every(name => column(orders.rows[0] ?? [], name) >= 0)) {
+    return { kind: 'orders', sheet: orders.name, header: 0, result: parseOrders(orders, 0), period: periodFromName(filename), notes: [] }
+  }
+  const csv = sheets.find(sheet => sheet.format === 'csv')
+  if (csv) {
+    const header = csv.rows.findIndex((row, i) => i < 50 && ['Nama Iklan', 'Kode Produk', 'Biaya', 'Omzet Penjualan'].every(name => column(row, name) >= 0))
+    if (header >= 0 || normalize(csv.rows[0]?.[0]).includes('semualaporaniklancpcshopeeindonesia')) {
+      const period = header >= 0 ? adPeriod(csv, header) : undefined
+      const result = period ? parseAds(csv, header, period) : { rows: [], errors: [header < 0 ? 'Header CSV iklan Shopee belum dikenali.' : 'Metadata Periode iklan tidak tersedia atau tidak valid.'] }
+      return { kind: 'ads', sheet: csv.name, header: Math.max(0, header), result, period, notes: [] }
+    }
+  }
+}

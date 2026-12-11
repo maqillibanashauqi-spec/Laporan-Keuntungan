@@ -1,0 +1,14 @@
+node_modules/
+dist/
+coverage/
+*.local
+.env
+.env.*
+*.log
+*.tmp
+*.swp
+.DS_Store
+
+Income.*.xlsx
+Order.*.xlsx
+Data+Keseluruhan+Iklan+Shopee*.csv

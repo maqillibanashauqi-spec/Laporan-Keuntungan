@@ -1,0 +1,32 @@
+Laporan Pengerjaan Tahap Kedua — LaporanKeuntungan
+
+1. Masalah yang ditemukan
+
+Database HPP sebelumnya hanya mencari identitas yang cocok persis, sementara mesin perhitungan dapat memakai HPP fallback. Agregasi Shopee juga dapat menggabungkan beberapa variasi berdasarkan Product ID dan menampilkan HPP dari baris pertama. Mesin perhitungan dan katalog HPP kini memakai aturan pencocokan yang sama. Variation ID atau SKU diprioritaskan, lalu Product ID digunakan sebagai fallback. Gejala seluruh unit nol belum dapat direproduksi tanpa snapshot data pengguna.
+
+2. Perbaikan yang selesai
+
+- Ringkasan, Analisis Produk, Analisis Iklan, Database HPP, dan Ekspor memakai sumber data dan mesin perhitungan yang sama.
+- Unit aktual dan unit estimasi ditampilkan terpisah. Estimasi satu unit per baris SKU mengikuti pengaturan masing-masing toko.
+- HPP dapat diedit langsung atau massal. Produk dengan HPP atau unit yang belum lengkap diberi status DATA BELUM LENGKAP.
+- Analisis Iklan menampilkan ROAS agregat dan langsung, break-even ROAS, biaya belum teralokasi, dan evaluasi jika periode berbeda. Target keuntungan per unit dapat diatur per toko.
+- Rekonsiliasi menampilkan kompensasi, penyesuaian lain, selisih dengan Summary, serta komponen potongan Shopee dengan tanda aslinya.
+- Laporan dapat dihapus atau diganti dengan konfirmasi. Tindakan ini mempertahankan database HPP dan laporan jenis lain.
+
+3. Hasil pengujian
+
+Lint, 26 tes, dan build produksi lulus. Uji Chromium mengonfirmasi HPP yang diedit di Analisis Produk langsung muncul di Database HPP dan tetap tersimpan setelah muat ulang.
+
+Fixture sintetis menghasilkan 722 unit estimasi. Rinciannya mencakup Kaos Padi 238 unit, Kaos Taped 138 unit, Kaos Bape 104 unit, dan Kaos Pulau Batu 77 unit. Benchmark keuntungan penjualan tetap Rp8.581.204.
+
+4. Keterbatasan dan status
+
+Struktur Summary dan Adjustment masih perlu diperiksa langsung pada file asli. Estimasi laba teratribusi memakai margin kontribusi produk dan hanya ditampilkan bila periode cocok dan data biaya memadai.
+
+5. Catatan serah terima
+
+Pada checkpoint ini, lint, 26 tes, dan build produksi lulus kembali dengan Node.js 24.22.2. Catatan uji Chromium di atas berasal dari verifikasi tahap kedua.
+
+Untuk melanjutkan, ikuti instalasi di README.md dan jalankan npm run dev. Gunakan mode demo atau fixture sintetis di src/shopee.test.ts untuk meninjau alur dan hasil rekonsiliasi.
+
+Validasi berikutnya mencakup header dan nominal Summary serta Adjustment dari format ekspor yang digunakan. Gejala unit nol pada data pengguna masih perlu direproduksi. Gunakan sampel yang sudah disanitasi dan simpan laporan asli serta backup toko di luar repositori.
